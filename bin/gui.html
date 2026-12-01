@@ -1,0 +1,1743 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Clipper Agent — Local Runner GUI</title>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --card: #161a23;
+      --card-elev: #1c212d;
+      --border: #252b3b;
+      --border-strong: #343d52;
+      --text: #e6eaf2;
+      --muted: #8b95a7;
+      --accent: #4f8cff;
+      --accent-soft: rgba(79, 140, 255, 0.14);
+      --success: #22c55e;
+      --success-soft: rgba(34, 197, 94, 0.14);
+      --warning: #f59e0b;
+      --warning-soft: rgba(245, 158, 11, 0.14);
+      --danger: #ef4444;
+      --danger-soft: rgba(239, 68, 68, 0.14);
+      --mono: "SF Mono", SFMono-Regular, ui-monospace, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 14px;
+      line-height: 1.45;
+    }
+
+    .page {
+      max-width: 1380px;
+      margin: 0 auto;
+      padding: 18px 20px 36px;
+    }
+
+    /* Header */
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 14px 18px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      margin-bottom: 18px;
+    }
+
+    .brand {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .brand-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+    }
+
+    .subtitle {
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .subtitle code {
+      font-family: var(--mono);
+      color: var(--text);
+      font-size: 11.5px;
+    }
+
+    .config-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: var(--card-elev);
+      border: 1px solid var(--border);
+      font-size: 11.5px;
+      color: var(--muted);
+      font-family: var(--mono);
+    }
+
+    .config-pill.err {
+      border-color: var(--danger);
+      color: #fca5a5;
+      background: var(--danger-soft);
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    /* Buttons */
+    button {
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 550;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--card-elev);
+      color: var(--text);
+      padding: 7px 12px;
+      cursor: pointer;
+      transition: background 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
+    }
+
+    button:hover:not(:disabled) {
+      background: #232a39;
+      border-color: #46526e;
+    }
+
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+
+    button.primary:hover:not(:disabled) {
+      background: #3b7cf5;
+      border-color: #3b7cf5;
+    }
+
+    button.danger {
+      background: var(--danger-soft);
+      border-color: rgba(239, 68, 68, 0.45);
+      color: #fca5a5;
+    }
+
+    button.danger:hover:not(:disabled) {
+      background: rgba(239, 68, 68, 0.25);
+    }
+
+    button.small {
+      padding: 4px 9px;
+      font-size: 11.5px;
+      border-radius: 6px;
+    }
+
+    /* Layout grid */
+    .grid {
+      display: grid;
+      grid-template-columns: minmax(480px, 1.15fr) minmax(380px, 0.85fr);
+      gap: 18px;
+      align-items: start;
+    }
+
+    @media (max-width: 1024px) {
+      .grid {
+        grid-template-columns: 1fr;
+      }
+      .right-col {
+        position: static !important;
+      }
+    }
+
+    .col {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .right-col {
+      position: sticky;
+      top: 16px;
+    }
+
+    /* Cards */
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 15px 16px;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .card.highlight {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 1px var(--accent-soft);
+    }
+
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .card-title {
+      font-size: 13px;
+      font-weight: 650;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: #c7d0e0;
+      margin: 0;
+    }
+
+    /* Form fields */
+    .fields {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px 14px;
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .field.span-2 {
+      grid-column: span 2;
+    }
+
+    @media (max-width: 640px) {
+      .fields { grid-template-columns: 1fr; }
+      .field.span-2 { grid-column: span 1; }
+    }
+
+    .field-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    label.field-label {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .flag-tag {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-weight: 500;
+    }
+
+    .custom-pill {
+      display: none;
+      font-size: 10.5px;
+      font-weight: 650;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: #8ab4ff;
+      border: 1px solid rgba(79, 140, 255, 0.35);
+    }
+
+    .field.is-custom .custom-pill,
+    .toggle-row.is-custom .custom-pill {
+      display: inline-block;
+    }
+
+    .field.is-custom input:not([type="checkbox"]):not([type="radio"]),
+    .field.is-custom select {
+      border-color: rgba(79, 140, 255, 0.55);
+    }
+
+    input[type="text"],
+    input[type="number"],
+    select {
+      width: 100%;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      padding: 7px 10px;
+      font-size: 13px;
+      font-family: inherit;
+      outline: none;
+      transition: border-color 0.12s ease;
+    }
+
+    input[type="text"]:focus,
+    input[type="number"]:focus,
+    select:focus {
+      border-color: var(--accent);
+    }
+
+    input:disabled,
+    select:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .mono-input {
+      font-family: var(--mono) !important;
+      font-size: 12.5px !important;
+    }
+
+    .default-note {
+      font-size: 11.5px;
+      color: var(--muted);
+      line-height: 1.35;
+    }
+
+    .default-note code {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: #b7c2d6;
+    }
+
+    .input-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .input-row > *:first-child {
+      flex: 1;
+    }
+
+    /* Checkboxes / Toggles */
+    .toggles {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      grid-column: span 2;
+    }
+
+    @media (max-width: 640px) {
+      .toggles { grid-column: span 1; }
+    }
+
+    .toggle-row {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      min-width: 160px;
+      flex: 1 1 170px;
+    }
+
+    .toggle-row.is-custom {
+      border-color: rgba(79, 140, 255, 0.55);
+    }
+
+    .toggle-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .toggle-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .toggle-label input[type="checkbox"] {
+      width: 15px;
+      height: 15px;
+      accent-color: var(--accent);
+      cursor: pointer;
+      margin: 0;
+    }
+
+    /* Chips */
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 2px;
+    }
+
+    .chip {
+      font-size: 11.5px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: var(--card-elev);
+      color: #c5cfe0;
+      cursor: pointer;
+    }
+
+    .chip:hover {
+      border-color: var(--accent);
+      color: #fff;
+    }
+
+    /* Segmented control for clip count */
+    .segmented {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      background: var(--bg);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      padding: 3px;
+      gap: 3px;
+    }
+
+    .segmented label {
+      text-align: center;
+      padding: 5px 8px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 550;
+      color: var(--muted);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .segmented input {
+      display: none;
+    }
+
+    .segmented input:checked + span {
+      color: #fff;
+    }
+
+    .segmented label:has(input:checked) {
+      background: var(--accent-soft);
+      color: #a8c7ff;
+      border: 1px solid rgba(79, 140, 255, 0.45);
+    }
+
+    .hidden {
+      display: none !important;
+    }
+
+    .req-badge {
+      font-size: 10.5px;
+      font-weight: 650;
+      color: #fcd34d;
+      background: var(--warning-soft);
+      border: 1px solid rgba(245, 158, 11, 0.4);
+      padding: 1px 6px;
+      border-radius: 4px;
+    }
+
+    .implied-note {
+      font-size: 11px;
+      color: #93c5fd;
+      font-weight: 550;
+    }
+
+    /* Right column: Command preview */
+    .cmd-box {
+      background: var(--bg);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.5;
+      color: #dbe6ff;
+      word-break: break-all;
+      white-space: pre-wrap;
+      margin: 0 0 10px 0;
+    }
+
+    .banner {
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 12px;
+      margin-bottom: 10px;
+      border: 1px solid transparent;
+    }
+
+    .banner.warn {
+      background: var(--warning-soft);
+      border-color: rgba(245, 158, 11, 0.4);
+      color: #fde68a;
+    }
+
+    .banner.error {
+      background: var(--danger-soft);
+      border-color: rgba(239, 68, 68, 0.45);
+      color: #fecaca;
+    }
+
+    .run-actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    /* Output console */
+    .console-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .console-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 650;
+      border: 1px solid var(--border-strong);
+      background: var(--bg);
+      color: var(--muted);
+    }
+
+    .status-pill.running {
+      color: #93c5fd;
+      background: var(--accent-soft);
+      border-color: rgba(79, 140, 255, 0.5);
+    }
+
+    .status-pill.ok {
+      color: #86efac;
+      background: var(--success-soft);
+      border-color: rgba(34, 197, 94, 0.45);
+    }
+
+    .status-pill.fail {
+      color: #fca5a5;
+      background: var(--danger-soft);
+      border-color: rgba(239, 68, 68, 0.45);
+    }
+
+    .timer {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+
+    .console-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .console-right label {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+    }
+
+    pre.log-box {
+      margin: 10px 0 0 0;
+      background: #0a0c10;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      height: 310px;
+      overflow-y: auto;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      line-height: 1.45;
+      color: #cbd5e1;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    /* Result summary card */
+    .result-card {
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: var(--bg);
+      border: 1px solid var(--border-strong);
+      font-size: 12px;
+    }
+
+    .result-card.ok {
+      border-color: rgba(34, 197, 94, 0.45);
+    }
+
+    .result-card.fail {
+      border-color: rgba(239, 68, 68, 0.45);
+    }
+
+    .result-title {
+      font-weight: 650;
+      margin-bottom: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .kv-grid {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 4px 12px;
+      font-size: 12px;
+    }
+
+    .kv-k {
+      color: var(--muted);
+      font-weight: 550;
+    }
+
+    .kv-v {
+      color: var(--text);
+      font-family: var(--mono);
+      font-size: 11.5px;
+      word-break: break-all;
+    }
+
+    /* Collapsible defaults card */
+    details.defaults-details summary {
+      cursor: pointer;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 13px;
+      font-weight: 650;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: #c7d0e0;
+    }
+
+    details.defaults-details summary::-webkit-details-marker {
+      display: none;
+    }
+
+    details.defaults-details[open] summary {
+      margin-bottom: 10px;
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-row">
+          <h1>Clipper Agent</h1>
+          <span class="config-pill" id="loadedConfigPill">config.json</span>
+        </div>
+        <div class="subtitle">Local runner GUI for <code>bin/run_daily.py</code> — all CLI flags &amp; live defaults</div>
+      </div>
+      <div class="header-actions">
+        <button type="button" id="btnQuickCheck" title="Run environment check (bin/run_daily.py check)">Check Env</button>
+        <button type="button" id="btnQuickStatus" title="Print current run state (bin/run_daily.py status)">Status</button>
+        <button type="button" id="btnReset">Reset to Defaults</button>
+      </div>
+    </header>
+
+    <div id="configErrorBanner" class="banner error hidden"></div>
+
+    <div class="grid">
+      <!-- LEFT COLUMN: ALL CLI PROPERTIES -->
+      <div class="col">
+        <!-- 1. Command & Run Control -->
+        <section class="card">
+          <div class="card-header">
+            <h2 class="card-title">1. Command &amp; Run Control</h2>
+          </div>
+          <div class="fields">
+            <div class="field" id="wrap-cmd">
+              <div class="field-head">
+                <label class="field-label" for="f-cmd">Command <span class="flag-tag">cmd</span></label>
+                <span class="custom-pill">Custom</span>
+              </div>
+              <select id="f-cmd">
+                <optgroup label="Primary">
+                  <option value="all">all — run every stage (resumes unfinished)</option>
+                  <option value="check">check — environment &amp; LLM check</option>
+                  <option value="status">status — print current run JSON</option>
+                </optgroup>
+                <optgroup label="Pipeline Stages">
+                  <option value="find_vod">find_vod — pick creator &amp; VOD</option>
+                  <option value="fetch">fetch — transcript, chat &amp; audio energy</option>
+                  <option value="pick">pick — rank &amp; trim moments + titles</option>
+                  <option value="download">download — download needed sections</option>
+                  <option value="layout">layout — detect facecam &amp; crop boxes</option>
+                  <option value="render">render — cut, captions, audio, encode</option>
+                  <option value="qa">qa — vision &amp; spec QA checks</option>
+                  <option value="deliver">deliver — export clips &amp; descriptions</option>
+                </optgroup>
+                <optgroup label="Maintenance &amp; Testing">
+                  <option value="retitle">retitle — redo titles/hooks/descriptions</option>
+                  <option value="retrim">retrim — redo cuts &amp; titles</option>
+                  <option value="render_example">render_example — render clips JSON file</option>
+                </optgroup>
+              </select>
+              <div class="default-note">Default: <code>all</code></div>
+            </div>
+
+            <div class="field" id="wrap-run">
+              <div class="field-head">
+                <label class="field-label" for="f-run">Run ID <span class="flag-tag">--run</span></label>
+                <span class="custom-pill">Custom</span>
+              </div>
+              <input type="text" id="f-run" class="mono-input" list="runs-list" placeholder="e.g. 2026-12-01 or 2026-12-01-manual" />
+              <datalist id="runs-list"></datalist>
+              <div class="default-note">Default: <code>auto (resume today's unfinished run)</code></div>
+            </div>
+
+            <div class="toggles">
+              <div class="toggle-row" id="wrap-new">
+                <div class="toggle-top">
+                  <label class="toggle-label"><input type="checkbox" id="f-new" /> New Run <span class="flag-tag">--new</span></label>
+                  <span class="custom-pill">Custom</span>
+                </div>
+                <div class="default-note">Default: <code>off</code> — start fresh same-day ID</div>
+              </div>
+
+              <div class="toggle-row" id="wrap-manual">
+                <div class="toggle-top">
+                  <label class="toggle-label"><input type="checkbox" id="f-manual" /> Manual <span class="flag-tag">--manual</span></label>
+                  <span class="custom-pill">Custom</span>
+                </div>
+                <div class="default-note">Default: <code>off</code> <span id="manualImpliedNote" class="implied-note hidden">· Implied automatically</span></div>
+              </div>
+
+              <div class="toggle-row" id="wrap-force">
+                <div class="toggle-top">
+                  <label class="toggle-label"><input type="checkbox" id="f-force" /> Force <span class="flag-tag">--force</span></label>
+                  <span class="custom-pill">Custom</span>
+                </div>
+                <div class="default-note">Default: <code>off</code> — redo stage &amp; later stages</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 2. Source & Subject -->
+        <section class="card">
+          <div class="card-header">
+            <h2 class="card-title">2. Source &amp; Subject</h2>
+          </div>
+          <div class="fields">
+            <div class="field" id="wrap-creator">
+              <div class="field-head">
+                <label class="field-label" for="f-creator">Creator <span class="flag-tag">--creator</span></label>
+                <span class="custom-pill">Custom</span>
+              </div>
+              <select id="f-creator">
+                <option value="">Auto-alternate</option>
+              </select>
+              <div class="default-note" id="def-creator">Default: <code>auto-alternate</code></div>
+            </div>
+
+            <div class="field" id="wrap-streamer">
+              <div class="field-head">
+                <label class="field-label" for="f-streamer">Custom Streamer <span class="flag-tag">--streamer</span></label>
+                <span class="custom-pill">Custom</span>
+              </div>
+              <input type="text" id="f-streamer" list="streamers-list" placeholder="key, name, @handle, or channel URL" />
+              <datalist id="streamers-list"></datalist>
+              <div class="default-note">Default: <code>none (uses creator rotation)</code></div>
+            </div>
+
+            <div class="field span-2" id="wrap-vod">
+              <div class="field-head">
+                <label class="field-label" for="f-vod">VOD Video ID / URL <span class="flag-tag">--vod</span></label>
+                <span class="custom-pill">Custom</span>
+              </div>
+              <input type="text" id="f-vod" class="mono-input" placeholder="YouTube video ID or full URL" />
+              <div class="default-note">Default: <code>none (auto-search)</code></div>
+            </div>
+
+            <div class="field" id="wrap-topic">
+              <div class="field-head">
+                <label class="field-label" for="f-topic">Topic <span class="flag-tag">--topic</span></label>
+                <span class="custom-pill">Custom</span>
+              </div>
+              <input type="text" id="f-topic" placeholder="Subject name, preset key, or 'any'" />
+              <div class="chips" id="topicChips"></div>
+              <div class="default-note" id="def-topic">Default: <code>none (inferred from video)</code></div>
+            </div>
+
+            <div class="field" id="wrap-keywords">
+              <div class="field-head">
+                <label class="field-label" for="f-keywords">Keywords <span class="flag-tag">--keywords</span></label>
+                <span class="custom-pill">Custom</span>
+              </div>
+              <input type="text" id="f-keywords" placeholder="Comma-separated title keywords" />
+              <div class="default-note">Default: <code>derived from --topic</code></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 3. Clips, Layout & Filters -->
+        <section class="card">
+          <div class="card-header">
+            <h2 class="card-title">3. Clips, Layout &amp; Filters</h2>
+          </div>
+          <div class="fields">
+            <div class="field span-2" id="wrap-clip-mode">
+              <div class="field-head">
+                <label class="field-label">Clip Count Mode <span class="flag-tag">--clips / --clips-per-hour</span></label>
+                <span class="custom-pill">Custom</span>
+              </div>
+              <div class="segmented" id="clipModeSeg">
+                <label><input type="radio" name="clip_mode" value="default" checked /><span>Config default</span></label>
+                <label><input type="radio" name="clip_mode" value="fixed" /><span>Fixed (--clips)</span></label>
+                <label><input type="radio" name="clip_mode" value="per_hour" /><span>Per hour (--clips-per-hour)</span></label>
+              </div>
+              <div class="default-note" id="def-clips">Default: <code>loading...</code></div>
+            </div>
+
+            <div class="field hidden" id="wrap-clips">
+              <div class="field-head">
+                <label class="field-label" for="f-clips">Fixed Clip Count <span class="flag-tag">--clips</span></label>
+                <span class="custom-pill">Custom</span>
+              </div>
+              <input type="number" id="f-clips" min="1" step="1" placeholder="6" />
+              <div class="default-note" id="def-clips-fixed">Overrides per-hour mode</div>
+            </div>
+
+            <div class="field hidden" id="wrap-clips-per-hour">
+              <div class="field-head">
+                <label class="field-label" for="f-clips-per-hour">Clips Per Hour <span class="flag-tag">--clips-per-hour</span></label>
+                <span class="custom-pill">Custom</span>
+              </div>
+              <input type="number" id="f-clips-per-hour" min="1" step="1" placeholder="2 (CLI flag default)" />
+              <div class="default-note" id="def-clips-per-hour">Blank = CLI bare flag (const <code>2</code>); config default = <code>1</code></div>
+            </div>
+
+            <div class="field" id="wrap-layout">
+              <div class="field-head">
+                <label class="field-label" for="f-layout">Vertical Layout <span class="flag-tag">--layout</span></label>
+                <span class="custom-pill">Custom</span>
+              </div>
+              <select id="f-layout">
+                <option value="">Config default</option>
+                <option value="auto">auto — split/avatar/face/non-stream</option>
+                <option value="smart">smart — motion + face tracking crop</option>
+                <option value="face">face — YuNet face-tracking crop</option>
+                <option value="blur">blur — 16:9 over blurred copy</option>
+                <option value="crop">crop — plain centre crop</option>
+              </select>
+              <div class="default-note" id="def-layout">Default: <code>auto</code></div>
+            </div>
+
+            <div class="field" id="wrap-max-age-days">
+              <div class="field-head">
+                <label class="field-label" for="f-max-age-days">Max VOD Age (days) <span class="flag-tag">--max-age-days</span></label>
+                <span class="custom-pill">Custom</span>
+              </div>
+              <input type="number" id="f-max-age-days" min="0" step="1" placeholder="No limit" />
+              <div class="default-note" id="def-max-age">Default: <code>none (no age limit)</code></div>
+            </div>
+
+            <div class="field" id="wrap-min-minutes">
+              <div class="field-head">
+                <label class="field-label" for="f-min-minutes">Min VOD Minutes <span class="flag-tag">--min-minutes</span></label>
+                <span class="custom-pill">Custom</span>
+              </div>
+              <input type="number" id="f-min-minutes" min="0" step="any" placeholder="60" />
+              <div class="default-note" id="def-min-minutes">Default: <code>60 min (min_vod_s: 3600s)</code></div>
+            </div>
+
+            <div class="toggle-row" id="wrap-any-length" style="align-self: stretch; justify-content: center;">
+              <div class="toggle-top">
+                <label class="toggle-label"><input type="checkbox" id="f-any-length" /> Any Length <span class="flag-tag">--any-length</span></label>
+                <span class="custom-pill">Custom</span>
+              </div>
+              <div class="default-note">Default: <code>off</code> — ignores <code>min_vod_s</code> when searching</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 4. Stage & Example Options -->
+        <section class="card" id="stageCard">
+          <div class="card-header">
+            <h2 class="card-title">4. Stage &amp; Example Options</h2>
+            <span class="default-note" id="stageCardHint">For <code>render_example</code>, <code>retitle</code>, or <code>retrim</code></span>
+          </div>
+          <div class="fields">
+            <div class="field span-2" id="wrap-file">
+              <div class="field-head">
+                <label class="field-label" for="f-file">
+                  Clips JSON File <span class="flag-tag">file</span>
+                  <span id="fileReqBadge" class="req-badge hidden">Required for render_example</span>
+                </label>
+                <span class="custom-pill">Custom</span>
+              </div>
+              <input type="text" id="f-file" class="mono-input" placeholder="e.g. examples/clips_offline.json" />
+              <div class="chips" id="exampleChips"></div>
+              <div class="default-note">Default: <code>none (positional argument for render_example)</code></div>
+            </div>
+
+            <div class="field" id="wrap-sections">
+              <div class="field-head">
+                <label class="field-label" for="f-sections">Sections Dir <span class="flag-tag">--sections</span></label>
+                <span class="custom-pill">Custom</span>
+              </div>
+              <input type="text" id="f-sections" class="mono-input" placeholder="Folder with section .mkv files" />
+              <div class="default-note">Default: <code>&lt;file dir&gt;/sections</code></div>
+            </div>
+
+            <div class="field" id="wrap-only">
+              <div class="field-head">
+                <label class="field-label" for="f-only">Only Clips <span class="flag-tag">--only</span></label>
+                <span class="custom-pill">Custom</span>
+              </div>
+              <input type="text" id="f-only" class="mono-input" placeholder="e.g. 01,05" />
+              <div class="default-note">Default: <code>all clips</code> (for retitle/retrim/render_example)</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 5. Testing, Paths & Execution -->
+        <section class="card">
+          <div class="card-header">
+            <h2 class="card-title">5. Testing, Paths &amp; Execution</h2>
+          </div>
+          <div class="fields">
+            <div class="field span-2" id="wrap-output-root">
+              <div class="field-head">
+                <label class="field-label" for="f-output-root">Output Root <span class="flag-tag">--output-root</span></label>
+                <span class="custom-pill">Custom</span>
+              </div>
+              <input type="text" id="f-output-root" class="mono-input" placeholder="~/Documents/Clips" />
+              <div class="default-note" id="def-output-root">Default: <code>~/Documents/Clips</code></div>
+            </div>
+
+            <div class="field span-2" id="wrap-config">
+              <div class="field-head">
+                <label class="field-label" for="f-config">Config File <span class="flag-tag">--config</span></label>
+                <span class="custom-pill">Custom</span>
+              </div>
+              <div class="input-row">
+                <input type="text" id="f-config" class="mono-input" placeholder="config.json" />
+                <button type="button" id="btnReloadConfig">Reload Defaults</button>
+              </div>
+              <div class="default-note" id="def-config">Default: <code>config.json</code></div>
+            </div>
+
+            <div class="toggles">
+              <div class="toggle-row" id="wrap-mock-llm">
+                <div class="toggle-top">
+                  <label class="toggle-label"><input type="checkbox" id="f-mock-llm" /> Mock LLM <span class="flag-tag">--mock-llm</span></label>
+                  <span class="custom-pill">Custom</span>
+                </div>
+                <div class="default-note">Default: <code>off</code> — stub model replies for testing</div>
+              </div>
+
+              <div class="toggle-row" id="wrap-wrapper">
+                <div class="toggle-top">
+                  <label class="toggle-label"><input type="checkbox" id="f-wrapper" checked /> Use <code>bin/run.sh</code> wrapper</label>
+                  <span class="custom-pill">Custom</span>
+                </div>
+                <div class="default-note">Default: <code>on</code> — runs with <code>caffeinate -i -s</code> &amp; daily log</div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- RIGHT COLUMN: COMMAND PREVIEW, LIVE CONSOLE & DEFAULTS -->
+      <div class="col right-col">
+        <!-- Command Preview & Controls -->
+        <section class="card">
+          <div class="card-header">
+            <h2 class="card-title">Command Preview</h2>
+          </div>
+          <pre class="cmd-box" id="cmdPreview">bin/run.sh all</pre>
+          <div id="previewError" class="banner error hidden"></div>
+          <div id="previewWarnings" class="banner warn hidden"></div>
+          <div class="run-actions">
+            <button type="button" class="primary" id="btnRun">Run Command</button>
+            <button type="button" class="danger" id="btnStop" disabled>Stop</button>
+            <button type="button" id="btnCopy">Copy Command</button>
+          </div>
+        </section>
+
+        <!-- Live Output Console -->
+        <section class="card">
+          <div class="card-header" style="margin-bottom: 8px;">
+            <h2 class="card-title">Live Output</h2>
+          </div>
+          <div class="console-meta">
+            <div class="console-left">
+              <span class="status-pill" id="statusPill">Idle</span>
+              <span class="timer" id="elapsedTimer">00:00</span>
+            </div>
+            <div class="console-right">
+              <label><input type="checkbox" id="f-autoscroll" checked /> Auto-scroll</label>
+              <button type="button" class="small" id="btnClearLogs">Clear</button>
+            </div>
+          </div>
+          <pre class="log-box" id="logBox">Ready. Configure parameters on the left and click Run Command.</pre>
+          <div id="resultCard" class="result-card hidden"></div>
+        </section>
+
+        <!-- Loaded config.json Defaults Reference -->
+        <section class="card">
+          <details class="defaults-details" open>
+            <summary>
+              <span>Loaded config.json Defaults</span>
+              <span class="default-note" style="text-transform: none; font-weight: 400;">toggle</span>
+            </summary>
+            <div class="kv-grid" id="defaultsTable">
+              <div class="kv-k">Status</div><div class="kv-v">Loading...</div>
+            </div>
+          </details>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      let META = null;
+      let logOffset = 0;
+      let pollTimer = null;
+      let elapsedInterval = null;
+      let isRunning = false;
+      let startedAtIso = null;
+      let endedAtIso = null;
+
+      const $ = (id) => document.getElementById(id);
+
+      const els = {
+        cmd: $("f-cmd"),
+        run: $("f-run"),
+        newFlag: $("f-new"),
+        manual: $("f-manual"),
+        force: $("f-force"),
+        creator: $("f-creator"),
+        streamer: $("f-streamer"),
+        vod: $("f-vod"),
+        topic: $("f-topic"),
+        keywords: $("f-keywords"),
+        clips: $("f-clips"),
+        clipsPerHour: $("f-clips-per-hour"),
+        layout: $("f-layout"),
+        anyLength: $("f-any-length"),
+        minMinutes: $("f-min-minutes"),
+        maxAgeDays: $("f-max-age-days"),
+        file: $("f-file"),
+        sections: $("f-sections"),
+        only: $("f-only"),
+        mockLlm: $("f-mock-llm"),
+        outputRoot: $("f-output-root"),
+        config: $("f-config"),
+        wrapper: $("f-wrapper"),
+        autoscroll: $("f-autoscroll"),
+      };
+
+      function getClipMode() {
+        const checked = document.querySelector('input[name="clip_mode"]:checked');
+        return checked ? checked.value : "default";
+      }
+
+      function setClipMode(mode) {
+        const target = document.querySelector(`input[name="clip_mode"][value="${mode}"]`);
+        if (target) target.checked = true;
+      }
+
+      function getPayload() {
+        return {
+          cmd: els.cmd.value,
+          file: els.file.value.trim(),
+          config: els.config.value.trim(),
+          run: els.run.value.trim(),
+          new: els.newFlag.checked,
+          manual: els.manual.checked,
+          force: els.force.checked,
+          creator: els.creator.value,
+          streamer: els.streamer.value.trim(),
+          vod: els.vod.value.trim(),
+          topic: els.topic.value.trim(),
+          keywords: els.keywords.value.trim(),
+          clip_mode: getClipMode(),
+          clips: els.clips.value.trim(),
+          clips_per_hour: els.clipsPerHour.value.trim(),
+          layout: els.layout.value,
+          any_length: els.anyLength.checked,
+          min_minutes: els.minMinutes.value.trim(),
+          max_age_days: els.maxAgeDays.value.trim(),
+          only: els.only.value.trim(),
+          sections: els.sections.value.trim(),
+          mock_llm: els.mockLlm.checked,
+          output_root: els.outputRoot.value.trim(),
+          use_wrapper: els.wrapper.checked,
+        };
+      }
+
+      function shQuote(s) {
+        if (s === "") return "''";
+        if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(s)) return s;
+        return "'" + s.replace(/'/g, "'\"'\"'") + "'";
+      }
+
+      function isDefaultConfigInput(val) {
+        if (!val) return true;
+        const norm = val.trim();
+        if (norm === "config.json") return true;
+        if (META && META.defaults && norm === META.defaults.config_path) return true;
+        return false;
+      }
+
+      function buildClientPreview(p) {
+        const args = [p.cmd];
+        const warnings = [];
+        let error = null;
+
+        if (p.cmd === "render_example") {
+          if (!p.file) {
+            error = "render_example requires a clips JSON file path in the 'file' field.";
+          } else {
+            args.push(p.file);
+          }
+        }
+
+        if (p.config && !isDefaultConfigInput(p.config)) {
+          args.push("--config", p.config);
+        }
+        if (p.run) args.push("--run", p.run);
+        if (p.new) args.push("--new");
+        if (p.manual) args.push("--manual");
+        if (p.force) args.push("--force");
+        if (p.creator) args.push("--creator", p.creator);
+        if (p.streamer) args.push("--streamer", p.streamer);
+        if (p.vod) args.push("--vod", p.vod);
+        if (p.topic) args.push("--topic", p.topic);
+        if (p.keywords) args.push("--keywords", p.keywords);
+
+        if (p.clip_mode === "fixed") {
+          if (!p.clips) {
+            error = error || "--clips requires a positive integer when Fixed mode is selected.";
+          } else if (!/^\d+$/.test(p.clips) || parseInt(p.clips, 10) <= 0) {
+            error = error || "--clips must be a positive integer.";
+          } else {
+            args.push("--clips", String(parseInt(p.clips, 10)));
+          }
+        } else if (p.clip_mode === "per_hour") {
+          if (p.clips_per_hour !== "") {
+            if (!/^\d+$/.test(p.clips_per_hour) || parseInt(p.clips_per_hour, 10) <= 0) {
+              error = error || "--clips-per-hour must be a positive integer.";
+            } else {
+              args.push("--clips-per-hour", String(parseInt(p.clips_per_hour, 10)));
+            }
+          } else {
+            args.push("--clips-per-hour");
+          }
+        }
+
+        if (p.layout) args.push("--layout", p.layout);
+
+        const hasMinMinutes = p.min_minutes !== "";
+        if (p.any_length) {
+          args.push("--any-length");
+          if (hasMinMinutes) warnings.push("--any-length overrides --min-minutes.");
+        } else if (hasMinMinutes) {
+          const mm = Number(p.min_minutes);
+          if (!Number.isFinite(mm) || mm < 0) {
+            error = error || "--min-minutes must be 0 or greater.";
+          } else {
+            args.push("--min-minutes", String(mm));
+          }
+        }
+
+        if (p.max_age_days !== "") {
+          if (!/^\d+$/.test(p.max_age_days) || parseInt(p.max_age_days, 10) < 0) {
+            error = error || "--max-age-days must be a non-negative integer.";
+          } else {
+            args.push("--max-age-days", String(parseInt(p.max_age_days, 10)));
+          }
+        }
+
+        if (p.only) args.push("--only", p.only);
+        if (p.sections) args.push("--sections", p.sections);
+        if (p.mock_llm) args.push("--mock-llm");
+        if (p.output_root) args.push("--output-root", p.output_root);
+
+        if (p.streamer && p.creator) {
+          warnings.push("--streamer overrides --creator.");
+        }
+
+        const autoManual = Boolean(p.streamer || p.topic || p.keywords || p.any_length || hasMinMinutes) && !p.run && !p.manual;
+        if (autoManual) {
+          warnings.push("run_daily.py automatically enables --manual for custom streamer/topic/length runs without --run.");
+        }
+
+        const prefix = p.use_wrapper ? "bin/run.sh" : "venv/bin/python bin/run_daily.py";
+        const displayCmd = prefix + " " + args.map(shQuote).join(" ");
+        return { displayCmd, warnings, error, autoManual };
+      }
+
+      function setCustomState(wrapId, isCustom) {
+        const el = $(wrapId);
+        if (el) el.classList.toggle("is-custom", Boolean(isCustom));
+      }
+
+      function syncUIState() {
+        const p = getPayload();
+        const clipMode = p.clip_mode;
+
+        $("wrap-clips").classList.toggle("hidden", clipMode !== "fixed");
+        $("wrap-clips-per-hour").classList.toggle("hidden", clipMode !== "per_hour");
+
+        els.minMinutes.disabled = p.any_length;
+
+        const stageHighlighted = ["render_example", "retitle", "retrim"].includes(p.cmd);
+        $("stageCard").classList.toggle("highlight", stageHighlighted);
+        $("fileReqBadge").classList.toggle("hidden", p.cmd !== "render_example");
+
+        // Mark custom badges
+        setCustomState("wrap-cmd", p.cmd !== "all");
+        setCustomState("wrap-run", p.run !== "");
+        setCustomState("wrap-new", p.new);
+        setCustomState("wrap-manual", p.manual);
+        setCustomState("wrap-force", p.force);
+        setCustomState("wrap-creator", p.creator !== "");
+        setCustomState("wrap-streamer", p.streamer !== "");
+        setCustomState("wrap-vod", p.vod !== "");
+        setCustomState("wrap-topic", p.topic !== "");
+        setCustomState("wrap-keywords", p.keywords !== "");
+        setCustomState("wrap-clip-mode", clipMode !== "default");
+        setCustomState("wrap-clips", clipMode === "fixed" && p.clips !== "");
+        setCustomState("wrap-clips-per-hour", clipMode === "per_hour");
+        setCustomState("wrap-layout", p.layout !== "");
+        setCustomState("wrap-any-length", p.any_length);
+        setCustomState("wrap-min-minutes", !p.any_length && p.min_minutes !== "");
+        setCustomState("wrap-max-age-days", p.max_age_days !== "");
+        setCustomState("wrap-file", p.file !== "");
+        setCustomState("wrap-sections", p.sections !== "");
+        setCustomState("wrap-only", p.only !== "");
+        setCustomState("wrap-mock-llm", p.mock_llm);
+        setCustomState("wrap-output-root", p.output_root !== "");
+        setCustomState("wrap-config", !isDefaultConfigInput(p.config));
+        setCustomState("wrap-wrapper", !p.use_wrapper);
+
+        const { displayCmd, warnings, error, autoManual } = buildClientPreview(p);
+        $("cmdPreview").textContent = displayCmd;
+        $("manualImpliedNote").classList.toggle("hidden", !autoManual);
+
+        const errEl = $("previewError");
+        if (error) {
+          errEl.textContent = error;
+          errEl.classList.remove("hidden");
+        } else {
+          errEl.classList.add("hidden");
+        }
+
+        const warnEl = $("previewWarnings");
+        if (warnings.length) {
+          warnEl.textContent = warnings.join(" ");
+          warnEl.classList.remove("hidden");
+        } else {
+          warnEl.classList.add("hidden");
+        }
+
+        $("btnRun").disabled = isRunning || Boolean(error);
+        $("btnStop").disabled = !isRunning;
+      }
+
+      function escapeHtml(str) {
+        return String(str)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      function populateMeta(meta) {
+        META = meta;
+        const d = meta.defaults || {};
+
+        // Header config pill & error banner
+        const pill = $("loadedConfigPill");
+        const cfgErr = $("configErrorBanner");
+        if (meta.config_error) {
+          pill.textContent = "config error";
+          pill.classList.add("err");
+          cfgErr.textContent = meta.config_error;
+          cfgErr.classList.remove("hidden");
+        } else {
+          const baseName = (d.loaded_config_path || "config.json").split("/").pop();
+          pill.textContent = baseName;
+          pill.classList.remove("err");
+          cfgErr.classList.add("hidden");
+        }
+
+        // Creators dropdown
+        const prevCreator = els.creator.value;
+        els.creator.innerHTML = "";
+        const autoOpt = document.createElement("option");
+        autoOpt.value = "";
+        autoOpt.textContent = `Auto-alternate (next: ${d.next_creator || "auto"})`;
+        els.creator.appendChild(autoOpt);
+        (meta.creators || []).forEach((c) => {
+          const opt = document.createElement("option");
+          opt.value = c.key;
+          opt.textContent = `${c.key} — ${c.name} (${c.facecam})`;
+          els.creator.appendChild(opt);
+        });
+        if ([...els.creator.options].some((o) => o.value === prevCreator)) {
+          els.creator.value = prevCreator;
+        }
+        $("def-creator").innerHTML = `Default: <code>auto-alternate (next: ${escapeHtml(d.next_creator || "none")})</code>`;
+
+        // Streamers datalist
+        const sList = $("streamers-list");
+        sList.innerHTML = "";
+        (meta.creators || []).forEach((c) => {
+          const o = document.createElement("option");
+          o.value = c.key;
+          o.label = `${c.name} (configured)`;
+          sList.appendChild(o);
+        });
+        (meta.fallback_streamers || []).forEach((fs) => {
+          const o = document.createElement("option");
+          o.value = fs;
+          o.label = "fallback streamer";
+          sList.appendChild(o);
+        });
+
+        // Runs datalist
+        const rList = $("runs-list");
+        rList.innerHTML = "";
+        (meta.runs || []).forEach((r) => {
+          const o = document.createElement("option");
+          o.value = r.run_id;
+          const parts = [];
+          if (r.creator) parts.push(r.creator);
+          parts.push(`${(r.stages_done || []).length}/${r.total_stages} stages`);
+          if (r.manual) parts.push("manual");
+          o.label = parts.join(" · ");
+          rList.appendChild(o);
+        });
+
+        // Topic chips
+        const tChips = $("topicChips");
+        tChips.innerHTML = "";
+        const anyChip = document.createElement("button");
+        anyChip.type = "button";
+        anyChip.className = "chip";
+        anyChip.textContent = "any";
+        anyChip.addEventListener("click", () => {
+          els.topic.value = "any";
+          syncUIState();
+        });
+        tChips.appendChild(anyChip);
+
+        (meta.topic_presets || []).forEach((tp) => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "chip";
+          b.textContent = `${tp.key} (${tp.name})`;
+          b.addEventListener("click", () => {
+            els.topic.value = tp.key;
+            syncUIState();
+          });
+          tChips.appendChild(b);
+        });
+
+        if (d.topic && typeof d.topic === "object" && d.topic.name && !d.topic.pending) {
+          $("def-topic").innerHTML = `Default: <code>${escapeHtml(d.topic.name)}</code> (from config)`;
+        } else if (typeof d.topic === "string" && d.topic) {
+          $("def-topic").innerHTML = `Default: <code>${escapeHtml(d.topic)}</code> (from config)`;
+        } else {
+          $("def-topic").innerHTML = `Default: <code>none (inferred from video)</code>`;
+        }
+
+        // Example file chips
+        const exChips = $("exampleChips");
+        exChips.innerHTML = "";
+        (meta.examples || []).forEach((exPath) => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "chip";
+          b.textContent = exPath;
+          b.addEventListener("click", () => {
+            els.file.value = exPath;
+            syncUIState();
+          });
+          exChips.appendChild(b);
+        });
+
+        // Clip count defaults
+        const clipSummary = d.clip_count_mode === "per_hour"
+          ? `per_hour: ${d.clips_per_hour}/hr, min ${d.min_clips}, max ${d.max_clips}`
+          : `fixed: ${d.clips_per_day}/day`;
+        $("def-clips").innerHTML = `Default: <code>${escapeHtml(clipSummary)}</code>`;
+        els.clips.placeholder = String(d.clips_per_day ?? 6);
+        $("def-clips-per-hour").innerHTML = `Blank = CLI bare flag (const <code>2</code>); config default = <code>${escapeHtml(d.clips_per_hour)}</code>`;
+
+        // Layout defaults
+        const cfgOpt = els.layout.options[0];
+        if (cfgOpt) {
+          cfgOpt.textContent = `Config default (${d.layout || "auto"})`;
+        }
+        $("def-layout").innerHTML = `Default: <code>${escapeHtml(d.layout || "auto")}</code> · non-stream fallback: <code>${escapeHtml(d.auto_nonstream_layout || "smart")}</code>`;
+
+        // Length & age defaults
+        els.minMinutes.placeholder = String(d.min_vod_minutes ?? 60);
+        $("def-min-minutes").innerHTML = `Default: <code>${escapeHtml(d.min_vod_minutes)} min</code> (<code>min_vod_s: ${escapeHtml(d.min_vod_s)}s</code>)`;
+
+        if (d.max_vod_age_days !== null && d.max_vod_age_days !== undefined) {
+          els.maxAgeDays.placeholder = String(d.max_vod_age_days);
+          $("def-max-age").innerHTML = `Default: <code>${escapeHtml(d.max_vod_age_days)} days</code> (from config.json)`;
+        } else {
+          els.maxAgeDays.placeholder = "No limit";
+          $("def-max-age").innerHTML = `Default: <code>none (no age limit)</code>`;
+        }
+
+        // Paths defaults
+        els.outputRoot.placeholder = d.output_root_raw || "~/Documents/Clips";
+        $("def-output-root").innerHTML = `Default: <code>${escapeHtml(d.output_root_raw || "~/Documents/Clips")}</code> → <code>${escapeHtml(d.output_root || "")}</code>`;
+        $("def-config").innerHTML = `Default: <code>config.json</code> (<code>${escapeHtml(d.config_path || "")}</code>)`;
+
+        // Defaults summary table
+        const topicDesc = (d.topic && typeof d.topic === "object" && !d.topic.pending)
+          ? (d.topic.name || "configured")
+          : (typeof d.topic === "string" && d.topic ? d.topic : "none (inferred from video)");
+        const rows = [
+          ["Next daily creator", `${d.next_creator || "—"} (first_creator: ${d.first_creator || "—"})`],
+          ["Output root", `${d.output_root_raw} (${d.output_root})`],
+          ["Work root", d.work_root || "—"],
+          ["Layout", `${d.layout} (non-stream: ${d.auto_nonstream_layout})`],
+          ["Clip count rule", clipSummary],
+          ["Clip length range", `${d.clip_min_s}–${d.clip_max_s}s (target ${d.clip_target_s}s)`],
+          ["Min VOD length", `${d.min_vod_minutes} min (${d.min_vod_s}s)`],
+          ["Max VOD age", d.max_vod_age_days != null ? `${d.max_vod_age_days} days` : "none (unlimited)"],
+          ["Default topic", topicDesc],
+          ["LLM model", `${d.llm_model || "—"} @ ${d.llm_base_url || "—"}`],
+          ["Deliver batch size", d.deliver_batch_size === 0 ? "0 (flat date folder)" : String(d.deliver_batch_size)],
+        ];
+        $("defaultsTable").innerHTML = rows
+          .map(([k, v]) => `<div class="kv-k">${escapeHtml(k)}</div><div class="kv-v">${escapeHtml(v)}</div>`)
+          .join("");
+
+        syncUIState();
+      }
+
+      async function loadMeta(configPath) {
+        const q = configPath ? `?config=${encodeURIComponent(configPath)}` : "";
+        const res = await fetch(`/api/meta${q}`, { cache: "no-store" });
+        const data = await res.json();
+        populateMeta(data);
+      }
+
+      function formatDuration(startIso, endIso) {
+        if (!startIso) return "00:00";
+        const startMs = Date.parse(startIso);
+        const endMs = endIso ? Date.parse(endIso) : Date.now();
+        if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return "00:00";
+        const secs = Math.max(0, Math.floor((endMs - startMs) / 1000));
+        const h = Math.floor(secs / 3600);
+        const m = Math.floor((secs % 3600) / 60);
+        const s = secs % 60;
+        const mm = String(m).padStart(2, "0");
+        const ss = String(s).padStart(2, "0");
+        return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+      }
+
+      function updateTimerDisplay() {
+        $("elapsedTimer").textContent = formatDuration(startedAtIso, isRunning ? null : endedAtIso);
+      }
+
+      function renderResultCard(r) {
+        const card = $("resultCard");
+        if (!r) {
+          card.classList.add("hidden");
+          card.innerHTML = "";
+          return;
+        }
+        const ok = Boolean(r.ok);
+        card.className = `result-card ${ok ? "ok" : "fail"}`;
+        const fields = [
+          ["run_id", r.run_id],
+          ["creator", r.creator],
+          ["vod", r.vod],
+          ["clips_planned", r.clips_planned],
+          ["clips_rendered", r.clips_rendered],
+          ["delivered_to", r.delivered_to],
+          ["stages_done", Array.isArray(r.stages_done) ? r.stages_done.join(", ") : null],
+          ["outputs", Array.isArray(r.outputs) ? r.outputs.join(", ") : null],
+          ["error", r.error],
+        ].filter(([, val]) => val !== undefined && val !== null && val !== "");
+
+        const kvHtml = fields
+          .map(([k, v]) => `<div class="kv-k">${escapeHtml(k)}</div><div class="kv-v">${escapeHtml(String(v))}</div>`)
+          .join("");
+
+        card.innerHTML = `
+          <div class="result-title">
+            <span>RESULT Summary</span>
+            <span>${ok ? "OK" : "FAILED"}</span>
+          </div>
+          <div class="kv-grid">${kvHtml || '<div class="kv-k">ok</div><div class="kv-v">' + ok + "</div>"}</div>
+        `;
+      }
+
+      function updateRunState(data) {
+        isRunning = Boolean(data.running);
+        startedAtIso = data.started_at || null;
+        endedAtIso = data.ended_at || null;
+
+        const pill = $("statusPill");
+        pill.className = "status-pill";
+        if (isRunning) {
+          pill.classList.add("running");
+          pill.textContent = `Running (pid ${data.pid})`;
+        } else if (data.exit_code === 0) {
+          pill.classList.add("ok");
+          pill.textContent = "Success (exit 0)";
+        } else if (data.exit_code !== null && data.exit_code !== undefined) {
+          pill.classList.add("fail");
+          pill.textContent = `Failed (exit ${data.exit_code})`;
+        } else {
+          pill.textContent = "Idle";
+        }
+
+        updateTimerDisplay();
+        if (isRunning && !elapsedInterval) {
+          elapsedInterval = setInterval(updateTimerDisplay, 500);
+        } else if (!isRunning && elapsedInterval) {
+          clearInterval(elapsedInterval);
+          elapsedInterval = null;
+        }
+
+        renderResultCard(data.result_json);
+        syncUIState();
+      }
+
+      async function pollLogsOnce() {
+        try {
+          const res = await fetch(`/api/logs?offset=${logOffset}`, { cache: "no-store" });
+          const data = await res.json();
+          const box = $("logBox");
+          if (Array.isArray(data.lines) && data.lines.length > 0) {
+            if (logOffset === 0 && box.textContent.startsWith("Ready.")) {
+              box.textContent = "";
+            }
+            const chunk = data.lines.join("\n") + "\n";
+            box.textContent += chunk;
+            if (els.autoscroll.checked) {
+              box.scrollTop = box.scrollHeight;
+            }
+          }
+          logOffset = data.next_offset || logOffset;
+          const wasRunning = isRunning;
+          updateRunState(data);
+          if (wasRunning && !data.running) {
+            stopPolling();
+            loadMeta(els.config.value.trim());
+          }
+        } catch (err) {
+          // Ignore transient network hiccup during poll
+        }
+      }
+
+      function startPolling() {
+        if (pollTimer) return;
+        pollTimer = setInterval(pollLogsOnce, 350);
+      }
+
+      function stopPolling() {
+        if (pollTimer) {
+          clearInterval(pollTimer);
+          pollTimer = null;
+        }
+      }
+
+      async function runPayload(overridePayload) {
+        const payload = overridePayload || getPayload();
+        try {
+          const buildRes = await fetch("/api/build", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+          const buildData = await buildRes.json();
+          if (!buildRes.ok || !buildData.ok) {
+            $("previewError").textContent = buildData.error || "Invalid options";
+            $("previewError").classList.remove("hidden");
+            return;
+          }
+
+          $("logBox").textContent = "";
+          logOffset = 0;
+          renderResultCard(null);
+
+          const runRes = await fetch("/api/run", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+          const runData = await runRes.json();
+          if (!runRes.ok || !runData.ok) {
+            $("previewError").textContent = runData.error || "Failed to start command";
+            $("previewError").classList.remove("hidden");
+            return;
+          }
+
+          isRunning = true;
+          syncUIState();
+          await pollLogsOnce();
+          startPolling();
+        } catch (e) {
+          $("previewError").textContent = String(e);
+          $("previewError").classList.remove("hidden");
+        }
+      }
+
+      function resetForm() {
+        els.cmd.value = "all";
+        els.run.value = "";
+        els.newFlag.checked = false;
+        els.manual.checked = false;
+        els.force.checked = false;
+        els.creator.value = "";
+        els.streamer.value = "";
+        els.vod.value = "";
+        els.topic.value = "";
+        els.keywords.value = "";
+        setClipMode("default");
+        els.clips.value = "";
+        els.clipsPerHour.value = "";
+        els.layout.value = "";
+        els.anyLength.checked = false;
+        els.minMinutes.value = "";
+        els.maxAgeDays.value = "";
+        els.file.value = "";
+        els.sections.value = "";
+        els.only.value = "";
+        els.mockLlm.checked = false;
+        els.outputRoot.value = "";
+        els.config.value = "";
+        els.wrapper.checked = true;
+        loadMeta("");
+        syncUIState();
+      }
+
+      // Wire events
+      Object.values(els).forEach((el) => {
+        if (!el || el === els.autoscroll) return;
+        el.addEventListener("input", syncUIState);
+        el.addEventListener("change", syncUIState);
+      });
+      document.querySelectorAll('input[name="clip_mode"]').forEach((r) => {
+        r.addEventListener("change", syncUIState);
+      });
+
+      $("btnRun").addEventListener("click", () => runPayload(null));
+
+      $("btnQuickCheck").addEventListener("click", () => {
+        runPayload({ cmd: "check", config: els.config.value.trim(), use_wrapper: false });
+      });
+
+      $("btnQuickStatus").addEventListener("click", () => {
+        runPayload({
+          cmd: "status",
+          config: els.config.value.trim(),
+          run: els.run.value.trim(),
+          use_wrapper: false,
+        });
+      });
+
+      $("btnStop").addEventListener("click", async () => {
+        await fetch("/api/stop", { method: "POST" });
+        await pollLogsOnce();
+      });
+
+      $("btnClearLogs").addEventListener("click", async () => {
+        await fetch("/api/clear", { method: "POST" });
+        $("logBox").textContent = "";
+        logOffset = 0;
+        renderResultCard(null);
+        await pollLogsOnce();
+      });
+
+      $("btnCopy").addEventListener("click", async () => {
+        const text = $("cmdPreview").textContent;
+        const btn = $("btnCopy");
+        try {
+          await navigator.clipboard.writeText(text);
+          btn.textContent = "Copied!";
+          setTimeout(() => { btn.textContent = "Copy Command"; }, 1200);
+        } catch {
+          btn.textContent = "Copy failed";
+          setTimeout(() => { btn.textContent = "Copy Command"; }, 1200);
+        }
+      });
+
+      $("btnReloadConfig").addEventListener("click", () => {
+        loadMeta(els.config.value.trim());
+      });
+
+      $("btnReset").addEventListener("click", resetForm);
+
+      // Initial load
+      (async () => {
+        await loadMeta("");
+        await pollLogsOnce();
+        if (isRunning) startPolling();
+      })();
+    })();
+  </script>
+</body>
+</html>
