@@ -29,6 +29,7 @@ if BIN not in sys.path:
 import llm as llmmod  # noqa: E402
 import youtube_queue as YQ  # noqa: E402
 import youtube_upload as YT  # noqa: E402
+import ytdlp_util as ytu  # noqa: E402
 
 DEFAULT_CONFIG = os.path.join(ROOT, "config.json")
 HTML_PATH = os.path.join(BIN, "gui.html")
@@ -147,6 +148,14 @@ def load_meta(config_path_raw=None):
         "youtube": YT.safe_settings_view(YT.resolve_youtube_cfg(cfg, work_root)),
     }
 
+    ck = ytu.inspect_cookies(ytu.cookies_path({**cfg, "work_root": work_root}))
+    cookies = {k: ck[k] for k in ck if k != "path"}
+    try:
+        cookies["path"] = os.path.relpath(ck["path"], work_root) if ck["path"].startswith(work_root) else ck["path"]
+    except Exception:
+        cookies["path"] = ck["path"]
+    cookies["hint"] = ytu.CLIPS_COOKIES_HINT
+
     runs = []
     run_files = glob.glob(os.path.join(work_root, "work", "*", "run.json"))
     run_entries = []
@@ -203,6 +212,7 @@ def load_meta(config_path_raw=None):
         "defaults": defaults,
         "runs": runs,
         "examples": examples,
+        "cookies": cookies,
     }
 
 
@@ -486,11 +496,7 @@ def _yt_search(cfg, query_or_url, limit=8):
     """Run a quick flat yt-dlp search or channel tab listing."""
     y = cfg.get("ytdlp") if isinstance(cfg.get("ytdlp"), dict) else {}
     target = query_or_url if re.match(r"^(?:https?://|ytsearch\d*:)", query_or_url) else f"ytsearch{limit}:{query_or_url}"
-    cmd = ["yt-dlp", "--no-warnings", "--ignore-config"]
-    if y.get("cookies_from_browser"):
-        cmd += ["--cookies-from-browser", y["cookies_from_browser"]]
-    cmd += list(y.get("extra_args") or [])
-    cmd += ["--flat-playlist", "--playlist-end", str(limit), "-J", target]
+    cmd = ytu.ytdlp_base(cfg) + ["--flat-playlist", "--playlist-end", str(limit), "-J", target]
 
     env = os.environ.copy()
     extra_path = "/opt/homebrew/bin:/usr/local/bin"
@@ -500,7 +506,8 @@ def _yt_search(cfg, query_or_url, limit=8):
 
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=45, env=env)
     if r.returncode != 0:
-        return []
+        err = ytu.classify_ytdlp_error(r.stderr, cfg) or ((r.stderr or r.stdout or "").strip()[-300:] or "yt-dlp search failed")
+        raise RuntimeError(err)
     try:
         return json.loads(r.stdout).get("entries") or []
     except Exception:
@@ -659,7 +666,26 @@ def resolve_prompt(prompt, clips_default=6, config_path_raw=None, mock_llm=False
         intent = _heuristic_parse_intent(prompt_text, creators, topic_presets)
 
     searcher = search_fn or _yt_search
-    raw_entries = list(searcher(cfg, intent["search_query"], 8) or [])
+    try:
+        raw_entries = list(searcher(cfg, intent["search_query"], 8) or [])
+    except Exception as e:
+        fail = {
+            "ok": False,
+            "error": str(e),
+            "intent": intent,
+            "effective_clips": intent["clips"] or clips_def,
+            "pick_reason": str(e),
+            "llm_used": llm_used,
+            "llm_note": llm_note,
+            "candidates": [],
+        }
+        if ytu.should_diagnose("search", e):
+            report = ytu.diagnose_failure(cfg, str(e), log=None, stage="search")
+            fail["diagnosis"] = report.get("items") or []
+            fail["diagnosis_text"] = report.get("text") or ""
+            fail["error"] = str(e) + "\n" + fail["diagnosis_text"]
+            fail["pick_reason"] = fail["error"]
+        return fail
 
     def _normalize_entries(entries):
         out = []
@@ -1419,6 +1445,7 @@ class GUIHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/resolve":
+            payload = {}
             try:
                 payload = self._read_json_body()
                 if not isinstance(payload, dict):
@@ -1433,7 +1460,17 @@ class GUIHandler(BaseHTTPRequestHandler):
             except ValueError as e:
                 self._send_json(400, {"ok": False, "error": str(e)})
             except Exception as e:
-                self._send_json(500, {"ok": False, "error": str(e)})
+                body = {"ok": False, "error": str(e)}
+                if ytu.should_diagnose("search", e):
+                    try:
+                        _cp, cfg, *_rest = _load_cfg_and_roots((payload or {}).get("config"))
+                        report = ytu.diagnose_failure(cfg, str(e), log=None, stage="search")
+                        body["diagnosis"] = report.get("items") or []
+                        body["diagnosis_text"] = report.get("text") or ""
+                        body["error"] = str(e) + "\n" + body["diagnosis_text"]
+                    except Exception:
+                        pass
+                self._send_json(500, body)
             return
 
         self._send_json(404, {"ok": False, "error": f"Not found: {path}"})

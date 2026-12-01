@@ -69,30 +69,23 @@ bin/run.sh            # same as: venv/bin/python bin/run_daily.py all, wrapped i
   - `--vod VIDEO_ID` forces a source.
   - `--new` starts a fresh run on the same day.
   - `--streamer <name|@handle|URL>` clips any streamer (implies `--manual`). `--topic <subject|any>` (optional `--keywords a,b`) is only used when you pass it; otherwise the topic is inferred from the video.
-  - `--manual` runs on demand outside the schedule and saves to `~/Documents/Clips/<date> - MANUAL/`.
+  - `--manual` runs on demand and saves to `~/Documents/Clips/<date> - MANUAL/`.
   - `--clips N` sets a fixed count for one run.
   - `--layout auto|smart|face|blur|crop` picks the vertical layout (default `auto`, config key `layout`): cam overlay -> split/avatar, stream with a face cam -> face, everything else (regular horizontal videos) -> `smart` (full-height motion+face tracking crop, configurable via `render.auto_nonstream_layout`). `blur` centres the full 16:9 frame over a blurred copy; `crop` is a plain centre crop. To redo an existing run: `bin/run.sh layout --run <id> --force --layout blur`, then `bin/run.sh all --run <id>`. See PIPELINE.md.
   - `--clips-per-hour [N]` uses floor(VOD hours) x N for one run (default `1` in config.json, max `6`).
   - `--max-age-days N` skips VODs uploaded more than N days ago (keeps clips fresh).
 
-## 5. Schedule (pick ONE)
-**A. launchd (no Hermes needed):**
-```bash
-sed -i '' "s/USERNAME/$(whoami)/g" launchd/com.clippipeline.daily.plist
-cp launchd/com.clippipeline.daily.plist ~/Library/LaunchAgents/
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.daily.plist
-launchctl kickstart -p gui/$(id -u)/com.clippipeline.daily     # optional: test it now
-sudo pmset repeat wakeorpoweron MTWRFSU 04:55:00             # wake the Mac at 4:55 AM
-```
-**B. Hermes cron:** see `HERMES.md`.
+## 5. Starting a run
 
-For unattended runs:
-- Keep the Mac **plugged in**. `pmset` wakes only work on power.
+There is no active 5 AM schedule. Start runs yourself from the GUI at [http://127.0.0.1:8765](http://127.0.0.1:8765) or with `clips` / `bin/run.sh all --manual`. The Hermes clip-bot cron job is paused; the `launchd/com.clippipeline.daily.plist` file is only a template and is not loaded.
+
+For long runs:
+- Keep the Mac **plugged in**.
 - `caffeinate -i -s` in `bin/run.sh` stops it from sleeping mid-run. If the lid is closed with no external display, it can still sleep, so leave the lid open or use clamshell mode with a display.
 - Do one run from Terminal first. macOS asks once for permission to write to `~/Documents` (where `output_root` saves clips).
-- For launchd: if `logs/launchd.err.log` shows "Operation not permitted", add `/bin/bash` and `~/Projects/clipper-agent/venv/bin/python3` under System Settings, then Privacy & Security, then Full Disk Access (or Files & Folders, then Documents).
-- YouTube changes often. Run `brew upgrade yt-dlp` weekly (setup does it once).
-  - If you see "confirm you're not a bot", set `"cookies_from_browser": "chrome"` in config.json.
+- YouTube changes often. The pipeline does **not** auto-upgrade yt-dlp. After a failed `find_vod` / `fetch` / `download` (or a failed GUI search) it diagnoses stale cookies and outdated yt-dlp and appends a `Diagnosis:` block to the log and `RESULT` JSON. Run `clips doctor` anytime to do the same checks without starting a clip run.
+  - If you see `COOKIES` or `COOKIES_STALE`, "confirm you're not a bot", or "could not find chrome cookies database", run `clips cookies` once from a terminal that has Full Disk Access (System Settings → Privacy & Security → Full Disk Access). That writes `state/youtube-cookies.txt` for the GUI and `clips`. Do not confuse this with `NO_TRANSCRIPT`, which really means the video has no English captions.
+  - If diagnosis reports `YTDLP_OUTDATED`, run `brew upgrade yt-dlp`.
   - The pipeline already rotates through several yt-dlp player clients.
 
 ## Layouts and avatar streamers (automatic)
@@ -125,10 +118,10 @@ while the box does TheBurntPeanut. After that, the two stay on opposite creators
 | `bin/llm.py` | llama-swap / llama.cpp client: strict JSON, retries, image input, `--mock-llm` |
 | `bin/whisper_backend.py` | mlx-whisper first, then faster-whisper |
 | `bin/facetrack.py` | YuNet face tracking for the face-crop layout |
-| `bin/run.sh` | caffeinate + logging wrapper (used by launchd/Hermes) |
+| `bin/run.sh` | caffeinate + logging wrapper |
 | `state/used_videos.txt`, `state/layouts.json` | used-video log; each creator's last known facecam box (a fallback if the model's box fails its checks) |
 | `work/<run>/` | per-run working files (`run.json` holds the state; safe to delete old ones) |
-| `HERMES.md`, `launchd/` | agent instructions and the 5 AM launchd job |
+| `HERMES.md`, `launchd/` | agent instructions and an unused launchd template |
 | `examples/` | the 2026-11-19 clips.json, one offline sample section, and its Descriptions & Hashtags |
 
 Rendering uses `libx264`, same as the box. `"encoder": "videotoolbox"` in config.json renders faster on the M1's hardware encoder,

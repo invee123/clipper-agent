@@ -27,6 +27,7 @@ import argparse, datetime as dt, difflib, glob, json, os, re, shutil, subprocess
 BIN = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BIN)
 import llm as llmmod           # noqa: E402
+import ytdlp_util as ytu       # noqa: E402
 import render as R             # noqa: E402
 import signals                 # noqa: E402
 import youtube_queue as YQ     # noqa: E402
@@ -265,7 +266,7 @@ class Ctx:
             return a.run
         today = dt.date.today().isoformat()
         if getattr(a, "manual", False):
-            today = f"{today}-manual"  # manual runs never share ids with the scheduled daily run
+            today = f"{today}-manual"  # on-demand runs keep a distinct id from a same-day `all` without --manual
         ids = [today] + [f"{today}-{k}" for k in range(2, 50)]
         existing = [i for i in ids if os.path.exists(f"{self.root}/work/{i}/run.json")]
         if a.new:
@@ -554,13 +555,14 @@ def run_cmd(cmd, timeout=None, log=None):
 
 
 def ytdlp_base(cfg, client=None):
-    y = cfg["ytdlp"]
-    cmd = ["yt-dlp", "--no-warnings", "--ignore-config"]
-    if y.get("cookies_from_browser"):
-        cmd += ["--cookies-from-browser", y["cookies_from_browser"]]
-    if client and client != "default":
-        cmd += ["--extractor-args", f"youtube:player_client={client}"]
-    return cmd + list(y.get("extra_args") or [])
+    return ytu.ytdlp_base(cfg, client=client)
+
+
+def raise_if_cookies(text, cfg):
+    """Raise a COOKIES error when yt-dlp failed because of cookies, permissions, or a bot-check."""
+    msg = ytu.classify_ytdlp_error(text, cfg)
+    if msg:
+        raise RuntimeError(msg)
 
 
 def clients(cfg):
@@ -582,6 +584,7 @@ def flat_list(ctx, url, depth):
     r = run_cmd(ytdlp_base(ctx.cfg) + ["--flat-playlist", "--playlist-end", str(depth), "-J", url], timeout=180, log=ctx.log)
     if r.returncode != 0:
         ctx.log(f"  listing failed for {url}: {r.stderr.strip()[-300:]}")
+        raise_if_cookies(r.stderr, ctx.cfg)
         return []
     try:
         return json.loads(r.stdout).get("entries") or []
@@ -590,6 +593,7 @@ def flat_list(ctx, url, depth):
 
 
 def full_meta(ctx, vid):
+    errs = []
     for cl in clients(ctx.cfg):
         r = run_cmd(ytdlp_base(ctx.cfg, cl) + ["-J", "--skip-download", f"https://www.youtube.com/watch?v={vid}"], timeout=180, log=ctx.log)
         if r.returncode == 0:
@@ -598,6 +602,9 @@ def full_meta(ctx, vid):
             except json.JSONDecodeError:
                 pass
         ctx.log(f"  metadata failed ({cl}): {r.stderr.strip()[-200:]}")
+        errs.append(r.stderr or "")
+    if errs:
+        raise_if_cookies("\n".join(errs), ctx.cfg)
     return None
 
 
@@ -684,6 +691,9 @@ def match_creator_from_meta(meta, cfg):
 
 def st_find_vod(ctx):
     cfg = ctx.cfg
+    pre = ytu.cookies_preflight(cfg)
+    if pre:
+        raise RuntimeError(pre)
     used_ids = {r["id"] for r in read_used(ctx)}
     if ctx.args.vod:
         vid = extract_vod_id(ctx.args.vod)
@@ -723,7 +733,11 @@ def st_find_vod(ctx):
 # ----------------------------------------------------------------------------- stage: fetch
 def st_fetch(ctx):
     v = ctx.run["vod"]; src = f"{ctx.wdir}/src"; os.makedirs(src, exist_ok=True)
+    pre = ytu.cookies_preflight(ctx.cfg)
+    if pre:
+        raise RuntimeError(pre)
     mc = ctx.cfg.get("max_comments", 400)
+    fetch_errs = []
     for cl in clients(ctx.cfg):
         if find_json3(src, v["id"]) and os.path.exists(f"{src}/{v['id']}.info.json"):
             break
@@ -734,8 +748,18 @@ def st_fetch(ctx):
         r = run_cmd(cmd, timeout=1800, log=ctx.log)
         if r.returncode != 0:
             ctx.log(f"  fetch with {cl} failed: {r.stderr.strip()[-300:]}")
+            fetch_errs.append(r.stderr or "")
+            raise_if_cookies(r.stderr, ctx.cfg)
     j3 = find_json3(src, v["id"])
     if not j3:
+        if fetch_errs:
+            raise_if_cookies("\n".join(fetch_errs), ctx.cfg)
+            info_p = f"{src}/{v['id']}.info.json"
+            if not os.path.exists(info_p):
+                raise RuntimeError(
+                    "FETCH_FAILED: yt-dlp could not fetch this video (not a missing-captions problem). "
+                    "Last error: " + (fetch_errs[-1] or "")[-300:]
+                )
         raise RuntimeError("NO_TRANSCRIPT: YouTube has no English captions for this VOD (yet)")
     with open(f"{src}/{v['id']}.info.json") as f:
         info = json.load(f)
@@ -1703,6 +1727,7 @@ def grab_section(ctx, lo, dur, out):
         if r.returncode == 0 and section_ok(ctx, out, dur):
             return f"direct:{cl}"
         ctx.log(f"  direct grab via {cl} failed: {r.stderr.strip()[-300:]}")
+        raise_if_cookies(r.stderr, ctx.cfg)
         tried.pop(cl, None)
     for cl in clients(ctx.cfg):
         tmp = out[:-4] + ".dl"
@@ -1720,6 +1745,7 @@ def grab_section(ctx, lo, dur, out):
             if section_ok(ctx, out, dur):
                 return f"sections:{cl}"
         ctx.log(f"  --download-sections via {cl} failed: {r.stderr.strip()[-300:]}")
+        raise_if_cookies(r.stderr, ctx.cfg)
     return None
 
 
@@ -1732,6 +1758,9 @@ def section_ok(ctx, fp, want):
 
 
 def st_download(ctx):
+    pre = ytu.cookies_preflight(ctx.cfg)
+    if pre:
+        raise RuntimeError(pre)
     pad = ctx.cfg.get("section_pad_s", 60); sec = f"{ctx.wdir}/sections"; os.makedirs(sec, exist_ok=True)
     vdur = ctx.run["vod"].get("duration") or 10 ** 7
     for p in ctx.run["picks"]:
@@ -1751,7 +1780,7 @@ def st_download(ctx):
         segs.append([round(p["start"] - lo, 2), round(p["end"] - lo, 2)])
         p["segs"] = segs; ctx.save()
     if not any(p.get("section") for p in ctx.run["picks"]):
-        raise RuntimeError("DOWNLOAD_FAILED: no section could be downloaded (YouTube block? update yt-dlp / set cookies_from_browser)")
+        raise RuntimeError("DOWNLOAD_FAILED: no section could be downloaded (YouTube block? update yt-dlp, or run: clips cookies)")
 
 
 # ----------------------------------------------------------------------------- stage: layout
@@ -2327,6 +2356,11 @@ def cmd_check(ctx):
         f"yt_queue: {q_sum['counts']['pending']} pending, "
         f"{q_qu['used_today']}/{q_qu['daily_limit']} used today (resets in {q_qu['human_until_reset']})"
     )
+    ck = ytu.inspect_cookies(ytu.cookies_path(ctx.cfg))
+    loc = os.path.relpath(ck["path"], ctx.root) if ck["path"].startswith(ctx.root) else ck["path"]
+    print(f"cookies : {loc} — {ck['message']}")
+    if ck["exists"] and not ck.get("valid"):
+        ok = False
     print(f"output  : {ctx.cfg['output_root']}")
     return ok
 
@@ -2383,6 +2417,7 @@ def run_stage(ctx, name):
         ensure_llm(ctx)
     if name not in ("find_vod", "fetch"):
         ensure_topic(ctx)
+    ctx.current_stage = name
     ctx.log(f"== {name} ({ctx.run_id})")
     t0 = time.time()
     res = FUNCS[name](ctx)
@@ -2402,7 +2437,7 @@ def reset_after(ctx, name):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cmd", choices=[
-        "check", "all", "status", "render_example", "retitle", "retrim",
+        "check", "all", "status", "render_example", "retitle", "retrim", "cookies", "doctor",
         "yt_auth", "yt_status", "upload_queue", "queue_status", "enqueue",
     ] + STAGES)
     ap.add_argument("file", nargs="?")
@@ -2414,7 +2449,7 @@ def main():
     ap.add_argument("--vod"); ap.add_argument("--creator"); ap.add_argument("--force", action="store_true")
     ap.add_argument("--sections", help="render_example: folder with the section .mkv files"); ap.add_argument("--only")
     ap.add_argument("--manual", action="store_true",
-                    help="on-demand run outside the schedule: saves to '<date> - MANUAL' with its own run id")
+                    help="on-demand run: saves to '<date> - MANUAL' with its own run id")
     ap.add_argument("--streamer", nargs="+", help="any streamer: configured key/name, @handle, channel URL, or name")
     ap.add_argument("--topic", nargs="+", help="optional subject (a name, a topic_presets key, or 'any'). If omitted, the topic and hashtags are inferred from the video after fetch")
     ap.add_argument("--keywords", nargs="+", help="comma-separated title keywords for --topic (default: the topic name)")
@@ -2440,6 +2475,61 @@ def main():
     cfg = load_cfg(a.config)
     if a.output_root:
         cfg["output_root"] = X(a.output_root)
+    if a.cmd == "cookies":
+        def _clog(*parts):
+            print(" ".join(str(x) for x in parts), flush=True)
+        result = {"ok": False}
+        try:
+            st = ytu.export_cookies_from_browser(cfg, log=_clog)
+            root = cfg.get("work_root") or ROOT
+            rel = os.path.relpath(st["path"], root) if st["path"].startswith(root) else st["path"]
+            print(f"Exported YouTube cookies to {rel} (mode 600).")
+            print(st["message"])
+            print("The GUI and clips will use this file. Re-run `clips cookies` if a run reports COOKIES or COOKIES_STALE, or after you sign out of YouTube in Chrome.")
+            safe = {k: st[k] for k in st if k != "path"}
+            safe["path"] = rel
+            result = {"ok": True, "cookies": safe}
+            print("RESULT " + json.dumps(result), flush=True)
+            sys.exit(0)
+        except Exception as e:
+            print(str(e), flush=True)
+            result = {"ok": False, "error": str(e)[:500]}
+            print("RESULT " + json.dumps(result), flush=True)
+            sys.exit(1)
+    if a.cmd == "doctor":
+        def _dlog(*parts):
+            print(" ".join(str(x) for x in parts), flush=True)
+        result = {"ok": False}
+        try:
+            report = ytu.diagnose_failure(cfg, error_text=None, log=None, stage="doctor")
+            print(ytu.format_doctor_report(report), flush=True)
+            findings = [it for it in report.get("items") or [] if it.get("code") and it.get("code") != "UNKNOWN"]
+            result = {
+                "ok": not findings,
+                "diagnosis": report.get("items") or [],
+                "cookies": {
+                    "code": (report.get("cookies") or {}).get("code"),
+                    "detail": (report.get("cookies") or {}).get("detail"),
+                    "probe": (report.get("cookies") or {}).get("probe"),
+                    "message": ((report.get("cookies") or {}).get("status") or {}).get("message"),
+                    "earliest_auth_expiry": ((report.get("cookies") or {}).get("status") or {}).get("earliest_auth_expiry"),
+                },
+                "ytdlp": {
+                    "code": (report.get("ytdlp") or {}).get("code"),
+                    "installed": (report.get("ytdlp") or {}).get("installed"),
+                    "latest": (report.get("ytdlp") or {}).get("latest"),
+                    "source": (report.get("ytdlp") or {}).get("source"),
+                    "outdated": (report.get("ytdlp") or {}).get("outdated"),
+                    "detail": (report.get("ytdlp") or {}).get("detail"),
+                },
+            }
+            print("RESULT " + json.dumps(result), flush=True)
+            sys.exit(0 if result["ok"] else 1)
+        except Exception as e:
+            print("doctor failed: " + str(e), flush=True)
+            result = {"ok": False, "error": str(e)[:500]}
+            print("RESULT " + json.dumps(result), flush=True)
+            sys.exit(1)
     if (a.streamer or a.topic or a.keywords or a.any_length or a.min_minutes is not None) and not a.run:
         a.manual = True  # a custom streamer/topic is always an on-demand run
     ctx = Ctx(cfg, a)
@@ -2603,9 +2693,18 @@ def main():
             ctx.logf.write(traceback.format_exc()); ctx.logf.flush()
         result["error"] = str(e)[:500]; result["issues"] = ctx.run.get("issues", [])
         result["stages_done"] = [s for s in STAGES if ctx.run["stages"].get(s) == "done"]
+        stage = getattr(ctx, "current_stage", None)
+        if ytu.should_diagnose(stage, e):
+            report = ytu.diagnose_failure(cfg, str(e), log=ctx.log, stage=stage)
+            result["diagnosis"] = report.get("items") or []
         code = 1
         if a.cmd == "all" and ctx.cfg.get("notify", True):
-            notify("Clips run FAILED", str(e)[:150])
+            extra = ""
+            for it in (result.get("diagnosis") or []):
+                if it.get("code") and it.get("code") != "UNKNOWN":
+                    extra = " [" + it["code"] + ((" -> " + it["fix"]) if it.get("fix") else "") + "]"
+                    break
+            notify("Clips run FAILED", (str(e)[:150] + extra)[:200])
     print("RESULT " + json.dumps(result), flush=True)
     sys.exit(code)
 

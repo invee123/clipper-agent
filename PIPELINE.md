@@ -21,7 +21,9 @@ bin/run.sh all --manual --vod https://www.youtube.com/watch?v=VIDEO_ID    # clip
 bin/run.sh all --manual --streamer @xQc --topic minecraft  # any streamer / any subject
 bin/run.sh all --manual --clips 6                # fixed number of clips instead of 2 per VOD hour
 bin/run.sh all --manual --layout blur            # force the vertical layout (auto | face | blur | crop)
-bin/run.sh all                                   # the scheduled daily run (launchd / Hermes use this)
+bin/run.sh all                                   # full pipeline without --manual (same stages; rarely used now)
+# or: clips cookies                              # export YouTube cookies (needs a terminal with Full Disk Access)
+# or: clips doctor                               # check stale cookies / outdated yt-dlp (no clip run)
 ```
 
 `bin/run.sh` runs `venv/bin/python bin/run_daily.py` under `caffeinate` (the Mac stays awake) and appends everything to
@@ -31,7 +33,8 @@ wrapper (e.g. `~/.local/bin/clips` — not bundled in this repo) that forwards t
 You can also drive the Python program directly:
 
 ```bash
-venv/bin/python bin/run_daily.py check               # environment check (ffmpeg+libass, font, YuNet, whisper, llama-swap model)
+venv/bin/python bin/run_daily.py check               # environment check (ffmpeg+libass, font, YuNet, whisper, llama-swap, cookies)
+venv/bin/python bin/run_daily.py cookies             # export YouTube cookies from Chrome to state/youtube-cookies.txt
 venv/bin/python bin/run_daily.py all [flags]         # every stage, resuming the unfinished run if there is one
 venv/bin/python bin/run_daily.py <stage> [flags]     # one stage: find_vod fetch pick download layout render qa deliver upload
 venv/bin/python bin/run_daily.py upload_queue        # upload the next daily batch from state/upload_queue.json (PT quota-aware)
@@ -42,6 +45,8 @@ venv/bin/python bin/run_daily.py yt_status           # print YouTube OAuth conne
 venv/bin/python bin/run_daily.py retitle --run ID [--only 01,05]   # redo titles/hooks/descriptions (re-renders those clips)
 venv/bin/python bin/run_daily.py retrim  --run ID [--only 01,05]   # redo cut points, then titles
 venv/bin/python bin/run_daily.py status [--run ID]   # the run's state (run.json) as JSON
+venv/bin/python bin/run_daily.py cookies             # export YouTube cookies from Chrome (or: clips cookies)
+venv/bin/python bin/run_daily.py doctor              # check stale cookies / outdated yt-dlp; no clip run (or: clips doctor)
 venv/bin/python bin/run_daily.py render_example examples/clips.json   # render-only smoke test, no YouTube, no model
 ```
 
@@ -51,7 +56,7 @@ venv/bin/python bin/run_daily.py render_example examples/clips.json   # render-o
 |---|---|
 | `--run ID` | operate on an existing run (e.g. `2026-12-01-manual`) |
 | `--new` | start a fresh run even if one exists today |
-| `--manual` | on-demand run: own run id (`<date>-manual`), delivers to `<date> - MANUAL`, doesn't affect the daily creator alternation. Implied by `--streamer/--topic/--keywords` |
+| `--manual` | on-demand run: own run id (`<date>-manual`), delivers to `<date> - MANUAL`, doesn't affect same-day creator alternation. Implied by `--streamer/--topic/--keywords` |
 | `--vod ID` | use this video instead of searching (no minimum length) |
 | `--creator kai\|peanut` | force a configured creator |
 | `--streamer NAME\|@handle\|URL` | clip any channel (a configured creator, an `@handle`, a channel URL or a plain name) |
@@ -83,7 +88,7 @@ Overrides given on the command line (`streamer`, `topic`, `keywords`, `layout`, 
 |---|---|---|
 | llama-swap (llama.cpp) OpenAI-compatible server at `http://127.0.0.1:8080/v1`, model `swift-1.5-qwen3.8-27b` (vision-capable, 65K context) | all judgment calls: `pick_chunk`, `pick_final`, `trim_clip`, `title_clip`, `layout`, `qa` | `config.json` -> `llm` |
 | Whisper via `mlx-whisper`, model `mlx-community/whisper-medium.en-mlx` (Apple GPU). Falls back to `faster-whisper` (`medium.en`, CPU, int8) | word-level timestamps for burned-in captions | `config.json` -> `whisper`, `bin/whisper_backend.py` |
-| `yt-dlp` (cookies from Chrome, several YouTube player clients) | video info, English auto-captions, top comments, stream URLs | `config.json` -> `ytdlp` |
+| `yt-dlp` (project cookie file `state/youtube-cookies.txt` when present, else Chrome cookies; several YouTube player clients) | video info, English auto-captions, top comments, stream URLs | `config.json` -> `ytdlp` |
 | `ffmpeg` / `ffprobe` from Homebrew `ffmpeg-full` (needs libass to burn captions) | cutting, rendering, probing | `config.json` -> `ffmpeg_dir` |
 | OpenCV YuNet face detector (`models/face_detection_yunet_2023mar.onnx`) | face-follow crop, "is there a face cam?" check | `bin/facetrack.py`, `run_daily.py` |
 | Anton font | hook and caption text | `config.json` -> `font_name`, `fonts_dir` |
@@ -111,7 +116,7 @@ find_vod -> fetch -> pick -> download -> layout -> render -> qa -> deliver -> up
 | Stage | Input | What it does | Output |
 |---|---|---|---|
 | **find_vod** | config, `state/used_videos.txt`, flags | With `--vod`: reads that video's metadata. Otherwise picks the creator (alternates between the configured creators; a requested `--streamer` means only that one), lists the channel's `/streams` and `/videos` tabs, and takes the first unused video that isn't live and is at least `min_vod_s` long. Title-keyword filtering and topic YouTube searches run only when `--topic`/`--keywords` was given. Falls back to `fallback_streamers` (generic "full stream" searches when there is no topic). | `run.json`: `vod` (id, title, url, duration, channel), `creator` |
-| **fetch** | the video URL | Fetches info JSON, English `json3` captions, up to `max_comments` comments, live-chat replay (`use_live_chat`, binned into 5 s velocity/hype z-scores), and a lightweight `worstaudio` loudness profile (`use_audio_energy`, deleted right after profiling). Fails with `NO_TRANSCRIPT` if there are no captions. | `work/<run>/src/<id>.info.json`, `<id>.en*.json3`, `<id>.chat_bins.json`, `<id>.audio_energy.json` |
+| **fetch** | the video URL | Fetches info JSON, English `json3` captions, up to `max_comments` comments, live-chat replay (`use_live_chat`, binned into 5 s velocity/hype z-scores), and a lightweight `worstaudio` loudness profile (`use_audio_energy`, deleted right after profiling). Cookie or permission failures raise `COOKIES` (run `clips cookies` from a terminal with Full Disk Access). `NO_TRANSCRIPT` is reserved for when yt-dlp succeeded but the video has no English captions. | `work/<run>/src/<id>.info.json`, `<id>.en*.json3`, `<id>.chat_bins.json`, `<id>.audio_energy.json` |
 | **pick** | transcript + signals | Resolves/infers topic if needed. Tags lines with `[LOUD]`, `[SCREAM/PEAK]`, and `[CHAT SPIKE]`, then scans top signal hotspot windows (`hotspot_mode`) on long VODs (or 50-minute chunks). Filters candidates by `min_candidate_score` (default 8) and music risk, optionally runs 3-frame `visual_prescore` on top candidates, ranks the best N (`pick_final`, with `judgment_reasoning_effort`), trims tightly (`trim_clip` + `auto_flash` peak cold open), and writes per-clip creator-named titles + non-duplicate hooks (`title_clip`). | `run.json`: `picks`, `inferred_topic` |
 | **download** | picks | For each pick downloads only that section (+/- `section_pad_s`) at up to 1080p: asks `yt-dlp -g` for the stream URLs and lets `ffmpeg -ss` seek on them (fast and exact); falls back to `yt-dlp --download-sections`. Lossless-ish intermediate (x264 crf 15, PCM audio). Verifies A/V lengths. | `work/<run>/sections/sec_<n>_<start>.mkv` |
 | **layout** | one frame per clip + face detector | Chooses the vertical layout for each clip, see section 4. | `picks[].layout`; frames in `work/<run>/frames/` |
@@ -180,7 +185,7 @@ bin/run.sh all --run <run_id>                             # render, qa, deliver 
 bin/                 run_daily.py (stages), render.py, llm.py, whisper_backend.py, facetrack.py, run.sh
 config.json          all settings (below)
 setup.sh             one-time install (ffmpeg-full, yt-dlp, deno, python venv, Whisper model, YuNet, font)
-launchd/             template plist for the 5:00 AM scheduled run
+launchd/             unused template plist for an optional daily run (not loaded; Grant starts runs himself)
 examples/            offline render test inputs
 HERMES.md, README.md, PIPELINE.md   instructions / docs
 models/              YuNet face detector (downloaded by setup.sh)
@@ -217,7 +222,7 @@ work/<run>/          one folder per run id (<date>, <date>-2, <date>-manual, ...
 | `section_pad_s` | extra seconds downloaded around each clip (60) |
 | `max_comments`, `max_chunks` | comments fetched for hints; chunk cap for very long VODs |
 | `per_clip_trim`, `per_clip_titles` | enable the trim and per-clip title passes |
-| `ytdlp` | `cookies_from_browser`, `player_clients` (tried in order), `format`, `extra_args` |
+| `ytdlp` | `cookies_file` (default `state/youtube-cookies.txt`; used with `--cookies` when the file exists), `cookies_from_browser` (fallback, usually `chrome`), `player_clients` (tried in order), `format`, `extra_args` |
 | `llm` | `base_url`, `model`, `temperature`, `reasoning_effort`, `max_tokens`, `timeout_s`, `chunk_minutes`, `max_prompt_tokens`, `context_length`, `structured_output`, `retries`, `unload_others`, `ensure_server` |
 | `whisper` | `backend` (`auto`/`mlx`/`faster`), `mlx_model`, `faster_model` |
 | `layout` | `auto` (default), `face`, `blur`, `crop` |
@@ -251,9 +256,11 @@ Keys starting with `_` are comments.
 * **YouTube `HTTP Error 429` on subtitles** (seen in `fetch`): the fetch tries each client in `ytdlp.player_clients`
   (`default`, `web_safari`, `visionos`, `tv`, `ios`) in turn and stops when captions + info are on disk, so this is usually self-healing
   (the log shows `fetch with default failed ... 429` then success with the next client). If every client fails: wait, update yt-dlp
-  (`brew upgrade yt-dlp`), make sure Chrome is signed in to YouTube (cookies come from `cookies_from_browser`), then re-run `bin/run.sh fetch --run ID --force`.
-* **`NO_TRANSCRIPT`**: the video has no English captions yet (fresh VODs can take hours). Try later or another video.
-* **`DOWNLOAD_FAILED`**: stream URLs expired/blocked; the stage retries every client and a `--download-sections` fallback. Update yt-dlp, check cookies.
+  (`brew upgrade yt-dlp`), then from a terminal with Full Disk Access run `clips cookies` and re-run `bin/run.sh fetch --run ID --force`.
+* **`COOKIES`** / **`COOKIES_STALE`**: yt-dlp could not use YouTube cookies (missing file, expired login cookies, or YouTube asked you to sign in). From a terminal with Full Disk Access run `clips cookies`. Do not treat this as a missing-captions problem. After a failed `find_vod` / `fetch` / `download` (or a failed GUI search), the run appends a `Diagnosis:` block to the log and the `RESULT` JSON (`diagnosis: [...]`).
+* **`YTDLP_OUTDATED`**: the installed yt-dlp is behind, or the error matches a known extractor break (`Unable to extract`, `nsig extraction failed`, `Requested format is not available`, `Signature extraction failed`, `HTTP Error 403`). Fix: `brew upgrade yt-dlp` (the pipeline never auto-upgrades). Run `clips doctor` anytime to check cookies and yt-dlp without starting a clip run.
+* **`NO_TRANSCRIPT`**: yt-dlp succeeded but the video has no English captions yet (fresh VODs can take hours). Try later or another video.
+* **`DOWNLOAD_FAILED`**: stream URLs expired/blocked; the stage retries every client and a `--download-sections` fallback. If diagnosis reports `YTDLP_OUTDATED` or `COOKIES_STALE`, follow that fix.
 * **`other model loaded (...); first request will swap`**: a different llama-swap model is resident. It is just a warning; the first call will take longer.
   Avoid starting other big models mid-run. Check the server: `curl -s http://127.0.0.1:8080/v1/models` and ensure your llama-swap server is running.
 * **`llama-swap not reachable` / `model ... not in [...]`**: the server is down or the model id in `config.json` -> `llm.model` is wrong.
@@ -263,13 +270,15 @@ Keys starting with `_` are comments.
 * **Blank/wrong titles**: `venv/bin/python bin/run_daily.py retitle --run ID`, then `bin/run.sh all --run ID`.
 * **Font or caption errors**: `bin/run_daily.py check` (needs ffmpeg-full with libass and the Anton font).
 * **QA says no face visible** on a non-stream video: expected for cars/scenery; the blur layout's QA prompt doesn't require a face.
-* **After moving or renaming the project folder** the venv's scripts keep the old absolute path; recreate it (`rm -rf venv && ./setup.sh`) and update any launchd plist (and your optional `clips` wrapper if you created one).
+* **After moving or renaming the project folder** the venv's scripts keep the old absolute path; recreate it (`rm -rf venv && ./setup.sh`) and update your optional `clips` wrapper if you created one.
 * Everything the run did is in `logs/<run>.log`; `bin/run_daily.py status --run ID` dumps `run.json`.
 
 ---
 
 ## 9. Scheduling
 
-`launchd/com.clippipeline.daily.plist` is a template for a 5:00 AM daily `bin/run.sh all` (replace `USERNAME`, copy to
-`~/Library/LaunchAgents/`, `launchctl bootstrap gui/$(id -u) ...`). Hermes can instead start `bin/run.sh all` and supervise it (see `HERMES.md`).
-No secrets or cookies live in this folder: YouTube cookies are read from the browser at run time.
+Grant starts clip runs on demand from the GUI or `clips` / `bin/run.sh all --manual`. There is no active 5 AM scheduled run.
+The Hermes clip-bot cron job "Daily clip pipeline (5am MT)" is paused and should stay paused unless Grant asks to turn it back on.
+`launchd/com.clippipeline.daily.plist` is an unused template (it is not loaded). Do not load it alongside anything else.
+
+The project cookie file `state/youtube-cookies.txt` (gitignored, mode 600) holds YouTube login cookies exported by `clips cookies`. Never commit or print it. Until that file exists, yt-dlp falls back to `--cookies-from-browser chrome`, which needs Full Disk Access. If a yt-dlp step fails, the pipeline diagnoses stale cookies and outdated yt-dlp; you can run the same checks anytime with `clips doctor`.

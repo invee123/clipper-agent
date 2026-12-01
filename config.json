@@ -156,7 +156,9 @@
       "ios"
     ],
     "format": "bv*[height<=1080][vcodec^=avc1]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/b",
-    "extra_args": []
+    "extra_args": [],
+    "cookies_file": "state/youtube-cookies.txt",
+    "_cookies_note": "When state/youtube-cookies.txt exists, every yt-dlp call uses --cookies that file. Otherwise it falls back to cookies_from_browser (chrome), which needs Full Disk Access. Export once with: clips cookies"
   },
   "llm": {
     "base_url": "http://127.0.0.1:8080/v1",

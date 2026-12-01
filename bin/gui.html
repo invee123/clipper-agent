@@ -1391,6 +1391,7 @@
 
   <div class="page">
     <div id="configErrorBanner" class="banner error hidden"></div>
+    <div id="cookiesBanner" class="banner warn hidden"></div>
 
     <div class="grid">
       <!-- LEFT COLUMN -->
@@ -2586,7 +2587,12 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
           });
           const data = await res.json();
           if (!res.ok || !data.ok) {
-            errBox.textContent = data.error || "Failed to search for videos.";
+            let msg = data.error || "Failed to search for videos.";
+            if (data.diagnosis_text && !String(msg).includes("Diagnosis:")) {
+              msg = String(msg) + "\n" + data.diagnosis_text;
+            }
+            errBox.textContent = msg;
+            errBox.style.whiteSpace = "pre-wrap";
             errBox.classList.remove("hidden");
             return;
           }
@@ -2628,6 +2634,17 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
           pill.textContent = baseName;
           pill.className = "pill";
           cfgErr.classList.add("hidden");
+        }
+
+        const ckBanner = $("cookiesBanner");
+        const ck = meta.cookies || {};
+        if (!ck.ok) {
+          ckBanner.className = "banner " + (ck.exists ? "error" : "warn");
+          ckBanner.textContent = "YouTube cookies: " + (ck.message || "missing") + ". " + (ck.hint || "Run: clips cookies");
+          ckBanner.classList.remove("hidden");
+        } else {
+          ckBanner.classList.add("hidden");
+          ckBanner.textContent = "";
         }
 
         const prevCreator = els.creator.value;
@@ -3234,6 +3251,18 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
           ["outputs", Array.isArray(r.outputs) ? r.outputs.join(", ") : null],
           ["error", r.error],
         ].filter(([, val]) => val !== undefined && val !== null && val !== "");
+
+        if (Array.isArray(r.diagnosis) && r.diagnosis.length) {
+          const diagText = r.diagnosis.map((d) => {
+            const code = (d && d.code) || "UNKNOWN";
+            const detail = (d && d.detail) || "";
+            const fix = d && d.fix ? ` Fix: ${d.fix}` : "";
+            return `${code}: ${detail}${fix}`;
+          }).join("\n");
+          fields.push(["diagnosis", diagText]);
+        } else if (r.diagnosis_text) {
+          fields.push(["diagnosis", r.diagnosis_text]);
+        }
 
         let kvHtml = fields
           .map(([k, v]) => `<div class="kv-k">${escapeHtml(k)}</div><div class="kv-v">${escapeHtml(String(v))}</div>`)

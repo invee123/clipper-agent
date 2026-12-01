@@ -2,6 +2,8 @@
 work/
 logs/
 state/
+# YouTube cookies exported by `clips cookies` (also covered by state/; never commit)
+state/youtube-cookies.txt
 # YouTube OAuth secrets
 *client_secret*.json
 youtube_token.json
