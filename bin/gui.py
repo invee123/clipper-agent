@@ -27,6 +27,7 @@ ROOT = os.path.dirname(BIN)
 if BIN not in sys.path:
     sys.path.insert(0, BIN)
 import llm as llmmod  # noqa: E402
+import run_daily as rd  # noqa: E402
 import youtube_queue as YQ  # noqa: E402
 import youtube_upload as YT  # noqa: E402
 import ytdlp_util as ytu  # noqa: E402
@@ -422,6 +423,74 @@ def build_command(payload):
         display_cmd = f"{py_disp} bin/run_daily.py {quoted_args}"
 
     return argv, display_cmd, warnings
+
+
+_READONLY_CMDS = {"check", "status", "yt_auth", "yt_status", "queue_status", "upload_queue", "enqueue"}
+_RUN_BANNER_RE = re.compile(r"\bRUN (\S+) vod=(\S+) (new|resumed)\b")
+
+
+def pipeline_argv(argv):
+    """Arguments after bin/run.sh or bin/run_daily.py."""
+    for i, part in enumerate(argv):
+        if os.path.basename(part) in ("run.sh", "run_daily.py"):
+            return argv[i + 1:]
+    return list(argv)
+
+
+def start_identity(payload, today=None):
+    """Run id and vod that run_daily will actually open. None for read-only commands.
+
+    Uses the same resolver as bin/run_daily.py. Does not create a work dir or start a job.
+    """
+    if not isinstance(payload, dict):
+        raise ValueError("Request body must be a JSON object")
+    argv, _display, _warnings = build_command(payload)
+    try:
+        ns = rd.parse_cli(pipeline_argv(argv))
+    except SystemExit as e:
+        raise ValueError(f"could not parse command: {e}") from e
+    if ns.cmd in _READONLY_CMDS:
+        return None
+    _config_path, _cfg, work_root, _oraw, _oroot, config_error = _load_cfg_and_roots(ns.config)
+    if config_error:
+        raise ValueError(config_error)
+    run_id, mode, _note = rd.resolve_run_id(work_root, ns, today=today)
+    saved = {}
+    path = rd.run_json_path(work_root, run_id)
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            loaded = json.load(f)
+        if isinstance(loaded, dict):
+            saved = rd.saved_signature(loaded)
+    asked = rd.extract_vod_id(ns.vod) if ns.vod else ""
+    saved_vod = saved.get("vod") or ""
+    ignored = ""
+    if mode == "resumed" and saved_vod and asked and saved_vod != asked:
+        vod = saved_vod
+        ignored = asked
+    else:
+        vod = asked or saved_vod or "pending"
+    ident = {
+        "run_id": run_id,
+        "vod_id": vod,
+        "mode": mode,
+        "ignored_vod": ignored,
+        "note": _note or "",
+    }
+    if mode == "resumed" and saved:
+        ident["saved_options"] = {
+            k: saved[k] for k in rd.OPTION_LABELS if k in saved and saved[k] not in (None, "", False)
+        }
+    return ident
+
+
+def _identity_for_launch(payload, warnings):
+    """Attach the resolved run id, or a warning if resolution fails. Never blocks the launch."""
+    try:
+        return start_identity(payload), list(warnings)
+    except Exception as e:
+        extra = f"Could not resolve run id before start ({e}). The RUN log line is authoritative."
+        return None, list(warnings) + [extra]
 
 
 def extract_vod_id(val):
@@ -841,11 +910,26 @@ class Runner:
         self.ended_at = None
         self.exit_code = None
         self.result_json = None
+        self.run_identity = None
         self.logs = []
         self.base_offset = 0
 
+    def _note_run_line(self, line):
+        m = _RUN_BANNER_RE.search(line or "")
+        if not m:
+            return
+        prev = self.run_identity or {}
+        self.run_identity = {
+            "run_id": m.group(1),
+            "vod_id": m.group(2),
+            "mode": m.group(3),
+            "ignored_vod": prev.get("ignored_vod") or "",
+            "note": prev.get("note") or "",
+        }
+
     def _append_line(self, line):
         with self._lock:
+            self._note_run_line(line)
             self.logs.append(line)
             if len(self.logs) > MAX_LOG_LINES:
                 drop = len(self.logs) - MAX_LOG_LINES
@@ -872,7 +956,7 @@ class Runner:
                 self.running = False
                 self.proc = None
 
-    def start(self, argv, cmd_display):
+    def start(self, argv, cmd_display, run_identity=None):
         with self._lock:
             if self.running:
                 raise RuntimeError("A job is already running")
@@ -904,7 +988,16 @@ class Runner:
             self.ended_at = None
             self.exit_code = None
             self.result_json = None
-            self.logs = [f"[gui] Started (pid={proc.pid}): {cmd_display}"]
+            self.run_identity = dict(run_identity) if run_identity else None
+            banner = ""
+            if self.run_identity and self.run_identity.get("run_id"):
+                banner = " " + rd.format_run_banner(
+                    self.run_identity["run_id"],
+                    self.run_identity.get("vod_id"),
+                    self.run_identity.get("mode") or "new",
+                )
+            self.logs = [f"[gui] Started (pid={proc.pid}):{banner} {cmd_display}"]
+            self._note_run_line(self.logs[0])
             self.base_offset = 0
 
         t = threading.Thread(target=self._reader, args=(proc,), daemon=True)
@@ -961,6 +1054,7 @@ class Runner:
                 "ended_at": self.ended_at,
                 "exit_code": self.exit_code,
                 "result_json": self.result_json,
+                "run_identity": self.run_identity,
                 "total_lines": self.base_offset + len(self.logs),
             }
 
@@ -986,6 +1080,7 @@ class Runner:
                 "ended_at": self.ended_at,
                 "exit_code": self.exit_code,
                 "result_json": self.result_json,
+                "run_identity": self.run_identity,
             }
 
 
@@ -1402,12 +1497,19 @@ class GUIHandler(BaseHTTPRequestHandler):
             try:
                 payload = self._read_json_body()
                 argv, cmd_display, warnings = build_command(payload)
-                self._send_json(200, {
+                identity, warnings = _identity_for_launch(payload, warnings)
+                body = {
                     "ok": True,
                     "argv": argv,
                     "cmd_display": cmd_display,
                     "warnings": warnings,
-                })
+                    "run_identity": identity,
+                }
+                if identity:
+                    body["run_id"] = identity["run_id"]
+                    body["vod_id"] = identity["vod_id"]
+                    body["run_mode"] = identity["mode"]
+                self._send_json(200, body)
             except Exception as e:
                 self._send_json(400, {"ok": False, "error": str(e)})
             return
@@ -1416,18 +1518,25 @@ class GUIHandler(BaseHTTPRequestHandler):
             try:
                 payload = self._read_json_body()
                 argv, cmd_display, warnings = build_command(payload)
+                identity, warnings = _identity_for_launch(payload, warnings)
             except Exception as e:
                 self._send_json(400, {"ok": False, "error": str(e)})
                 return
             try:
-                pid = RUNNER.start(argv, cmd_display)
-                self._send_json(200, {
+                pid = RUNNER.start(argv, cmd_display, identity)
+                body = {
                     "ok": True,
                     "pid": pid,
                     "argv": argv,
                     "cmd_display": cmd_display,
                     "warnings": warnings,
-                })
+                    "run_identity": identity,
+                }
+                if identity:
+                    body["run_id"] = identity["run_id"]
+                    body["vod_id"] = identity["vod_id"]
+                    body["run_mode"] = identity["mode"]
+                self._send_json(200, body)
             except RuntimeError as e:
                 self._send_json(409, {"ok": False, "error": str(e)})
             except Exception as e:

@@ -986,6 +986,14 @@
       gap: 8px;
     }
 
+    .run-identity {
+      margin-top: 6px;
+      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--foreground);
+    }
+
     .status-pill {
       display: inline-flex;
       align-items: center;
@@ -2079,6 +2087,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
               <button type="button" class="small" id="btnClearLogs">Clear</button>
             </div>
           </div>
+          <div id="runIdentity" class="run-identity hidden"></div>
           <pre class="log-box" id="logBox">Ready. Paste a YouTube URL or describe what you want clipped.</pre>
           <div id="resultCard" class="result-card hidden"></div>
         </section>
@@ -3230,6 +3239,27 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
         $("elapsedTimer").textContent = formatDuration(startedAtIso, isRunning ? null : endedAtIso);
       }
 
+      function showRunIdentity(idn) {
+        const el = $("runIdentity");
+        if (!el) return;
+        if (!idn || !idn.run_id) {
+          el.classList.add("hidden");
+          el.textContent = "";
+          return;
+        }
+        const vod = idn.vod_id && idn.vod_id !== "pending" ? idn.vod_id : "pending";
+        const mode = idn.mode === "resumed" ? "resumed" : "new";
+        let text = `Run ${idn.run_id} · vod ${vod} · ${mode}`;
+        if (idn.ignored_vod) {
+          text += ` (kept saved vod; ignored ${idn.ignored_vod})`;
+        }
+        if (idn.note) {
+          text += ` — ${idn.note}`;
+        }
+        el.textContent = text;
+        el.classList.remove("hidden");
+      }
+
       function renderResultCard(r) {
         const card = $("resultCard");
         if (!r) {
@@ -3313,6 +3343,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
         }
 
         renderResultCard(data.result_json);
+        if (data.run_identity) showRunIdentity(data.run_identity);
         syncUIState();
       }
 
@@ -3399,6 +3430,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
           }
 
           isRunning = true;
+          showRunIdentity(runData.run_identity || null);
           syncUIState();
           await pollLogsOnce();
           startPolling();
@@ -3450,6 +3482,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
         els.outputRoot.value = "";
         els.config.value = "";
         els.wrapper.checked = true;
+        showRunIdentity(null);
 
         loadMeta("");
         loadYouTubeStatus(true);

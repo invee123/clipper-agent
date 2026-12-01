@@ -54,8 +54,8 @@ venv/bin/python bin/run_daily.py render_example examples/clips.json   # render-o
 
 | Flag | Meaning |
 |---|---|
-| `--run ID` | operate on an existing run (e.g. `2026-12-01-manual`) |
-| `--new` | start a fresh run even if one exists today |
+| `--run ID` | resume that run id exactly (e.g. `2026-12-01-manual`). Saved vod and options are logged and kept; a different `--vod` does not switch videos |
+| `--new` | allocate the next free same-day run id; do not resume an unfinished run |
 | `--manual` | on-demand run: own run id (`<date>-manual`), delivers to `<date> - MANUAL`, doesn't affect same-day creator alternation. Implied by `--streamer/--topic/--keywords` |
 | `--vod ID` | use this video instead of searching (no minimum length) |
 | `--creator kai\|peanut` | force a configured creator |
@@ -238,8 +238,26 @@ Keys starting with `_` are comments.
 
 ## 7. Resume behaviour
 
-* `bin/run.sh all` resumes the newest **unfinished** run of the same kind (daily vs manual); `--new` forces a fresh one,
-  `--run ID` targets a specific one.
+Run ids look like `2026-12-01` (a normal run) or `2026-12-01-manual`, `2026-12-01-manual-2`, ... (an on-demand `--manual` run). The two kinds never share a work directory.
+
+Every clip run logs this line before the first stage:
+
+```
+RUN <run_id> vod=<video id or pending> <new|resumed>
+```
+
+`new` allocated the first free id for today. `resumed` opened an existing `work/<run_id>`. A resume also logs `resumed saved options:` with the saved vod, clip count, layout, topic, and streamer. If an unfinished run was refused, the next line says `not resuming <id> (saved vod=... != requested ...)`.
+
+What is resumed:
+
+* `--run ID` always opens that id, including when `--vod` or other flags differ. If the run already has a video and `--vod` names another one, the saved video is kept and the log says `resume keeps saved vod ...; ignoring --vod ...`. Leave off `--run` to clip a different video. A CLI `--clips N` that differs from the saved count still applies to stages that are not done yet, and that override is logged.
+* `--new` always allocates a fresh id.
+* `all` with **no** source or option flags resumes the oldest **unfinished** run of the same kind (daily vs manual). A run is unfinished when `stages.deliver` is not `done`. Flags that count: `--vod`, `--streamer`, `--topic`, `--keywords`, `--creator`, `--clips`, `--clips-per-hour`, `--layout`, `--any-length`, `--min-minutes`, `--max-age-days`. Plain `bin/run.sh all` and `bin/run.sh all --manual` keep this behaviour.
+* When you do pass any of those flags, an unfinished run is resumed only if **every flag you passed** agrees with it. The video id comes from `run.json` (`request.vod`, else `vod.id`). Streamer, topic, keywords, and layout come from `request` or `overrides`. Clip count and length limits come from `request`, which is written when the run is created. A flag the run never recorded does not match, so `all --manual --vod OTHER --clips 14` does not continue a work dir whose video is different, and it does not keep an old clip count. The new id is the next free suffix (`...-manual-3` when `-manual` and `-manual-2` already exist).
+* The same video and the same flags, still unfinished: that run is resumed. Omit `--clips` / `--layout` / `--topic` on that retry and the saved values stay in effect (the log lists them). The same video with a different `--clips`, `--layout`, or `--topic` starts a new id, so those flags are honored on the fresh run.
+* A finished run is not auto-resumed. Pass `--run ID` to open it again.
+* A single stage without `--run` still uses the newest same-kind run when you pass none of the flags above. With those flags it follows the same match rule as `all`.
+
 * Finished stages (`run.json` -> `stages`) are skipped; inside a stage, finished work is skipped too: candidate chunks
   (`candidates_partial`), downloaded sections, picks that already have a layout / render / QA result.
 * `--force` on a single stage (`bin/run.sh render --force`) redoes that stage and clears the status of every later stage.

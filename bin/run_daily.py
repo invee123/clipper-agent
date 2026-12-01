@@ -2,7 +2,9 @@
 """Daily stream-clip pipeline (Mac / llama-swap + llama.cpp edition).
 
   run_daily.py check                 environment check (ffmpeg, fonts, YuNet, llama-swap, model)
-  run_daily.py all                   run every stage, resuming today's unfinished run if there is one
+  run_daily.py all                   run every stage. Resumes an unfinished run only with --run ID,
+                                     or when this request matches that run's vod and options;
+                                     a different --vod starts a new run id (see PIPELINE.md)
   run_daily.py <stage>               run one stage on the current run
         stages: find_vod fetch pick download layout render qa deliver upload
   run_daily.py upload_queue          upload the next daily batch from the persistent queue
@@ -13,7 +15,8 @@
   run_daily.py status                print the current run's state as JSON
   run_daily.py render_example FILE   render a hand-made clips.json (render-only smoke test)
 
-Options: --run RUN_ID (e.g. 2026-11-20 or 2026-11-20-2), --new (start a fresh same-day run),
+Options: --run RUN_ID (resume that id exactly; a different --vod is not applied),
+         --new (start a fresh same-day run instead of resuming),
          --mock-llm (no llama-swap: stub replies, for testing), --clips N (fixed count), --clips-per-hour [N] (floor(VOD hours) * N, default 2),
          --manual (on-demand run, saves to "<date> - MANUAL"), --streamer NAME|@handle|URL, --topic NAME|any (optional; otherwise inferred from the video), --keywords a,b, --vod VIDEO_ID (force a source video), --creator kai|peanut (force creator), --force (redo stage),
          --layout auto|face|blur|crop (vertical layout; auto = split/avatar for cam overlays, face for streams with a face cam, blur otherwise),
@@ -207,6 +210,10 @@ class Ctx:
         self.yunet = f"{self.root}/models/face_detection_yunet_2023mar.onnx"
         if not os.path.exists(self.yunet) and os.path.exists(f"{ROOT}/models/face_detection_yunet_2023mar.onnx"):
             self.yunet = f"{ROOT}/models/face_detection_yunet_2023mar.onnx"
+        self.run_mode = "new"
+        self.run_skip_note = None
+        self.locked_vod = False
+        self._ignored_vod = None
         self.run_id = self.pick_run_id()
         self.wdir = f"{self.root}/work/{self.run_id}"
         if not readonly:
@@ -217,19 +224,55 @@ class Ctx:
                 self.run = json.load(f)
         else:
             self.run = {"run_id": self.run_id, "date": self.run_id[:10], "stages": {}, "issues": [], "flags": []}
+        if not readonly and self.run_mode == "new":
+            sig = request_signature(args)
+            self.run["request"] = sig
+            if sig.get("manual"):
+                self.run["manual"] = True
+            self.save()
+        elif not readonly and self.run_mode == "resumed" and getattr(args, "run", None):
+            saved_vod = saved_signature(self.run).get("vod") or ""
+            asked = extract_vod_id(args.vod) if getattr(args, "vod", None) else ""
+            if saved_vod and asked and saved_vod != asked:
+                self.locked_vod = True
+                self._ignored_vod = (saved_vod, asked)
+                args.vod = None
         self.logf = None if readonly else open(f"{self.root}/logs/{self.run_id}.log", "a")
         if getattr(args, "manual", False) and not self.run.get("manual"):
             self.run["manual"] = True
-        self.llm = llmmod.LLM(cfg["llm"], mock=args.mock_llm, log=self.log)
+        self.llm = llmmod.LLM(cfg["llm"], mock=getattr(args, "mock_llm", False), log=self.log)
+        if not readonly:
+            self.log(format_run_banner(self.run_id, banner_vod(args, self.run, self.run_mode), self.run_mode))
+            if self.run_skip_note:
+                self.log(self.run_skip_note)
+            if self.run_mode == "resumed":
+                self.log(format_saved_options(self.run))
+            if self._ignored_vod:
+                saved_vod, asked = self._ignored_vod
+                self.log(f"resume keeps saved vod {saved_vod}; ignoring --vod {asked} (omit --run to start a new run)")
+            saved_clips = (self.run.get("request") or {}).get("clips")
+            if self.run_mode == "resumed" and getattr(args, "clips", None) and saved_clips and int(args.clips) != int(saved_clips):
+                self.log(f"CLI --clips {args.clips} overrides saved clips {saved_clips} for stages that are not done yet")
 
     @property
     def n_clips(self):
-        """Clip count. --clips N wins; otherwise per-hour mode = floor(VOD hours) * clips_per_hour."""
+        """Clip count. --clips N wins; a resumed run keeps its saved count when --clips is omitted.
+        Otherwise per-hour mode = floor(VOD hours) * clips_per_hour."""
         a, cfg = self.args, self.cfg
+        saved = (self.run or {}).get("request") or {}
+        resumed = getattr(self, "run_mode", None) == "resumed"
         if a.clips:
-            return a.clips
-        rate = a.clips_per_hour if a.clips_per_hour is not None else (
-            cfg.get("clips_per_hour", 2) if cfg.get("clip_count_mode", "per_hour") == "per_hour" else None)
+            return int(a.clips)
+        if resumed and saved.get("clips"):
+            return int(saved["clips"])
+        if a.clips_per_hour is not None:
+            rate = a.clips_per_hour
+        elif resumed and saved.get("clips_per_hour") is not None:
+            rate = int(saved["clips_per_hour"])
+        elif cfg.get("clip_count_mode", "per_hour") == "per_hour":
+            rate = cfg.get("clips_per_hour", 2)
+        else:
+            rate = None
         if rate is None:
             return cfg.get("clips_per_day", 10)
         dur = ((self.run or {}).get("vod") or {}).get("duration")
@@ -261,24 +304,10 @@ class Ctx:
         self.save()
 
     def pick_run_id(self):
-        a = self.args
-        if a.run:
-            return a.run
-        today = dt.date.today().isoformat()
-        if getattr(a, "manual", False):
-            today = f"{today}-manual"  # on-demand runs keep a distinct id from a same-day `all` without --manual
-        ids = [today] + [f"{today}-{k}" for k in range(2, 50)]
-        existing = [i for i in ids if os.path.exists(f"{self.root}/work/{i}/run.json")]
-        if a.new:
-            return next(i for i in ids if i not in existing)
-        if a.cmd == "all":
-            for i in existing:
-                with open(f"{self.root}/work/{i}/run.json") as f:
-                    st = json.load(f).get("stages", {})
-                if st.get("deliver") != "done":
-                    return i  # resume unfinished run
-            return next(i for i in ids if i not in existing)
-        return existing[-1] if existing else today
+        rid, mode, note = resolve_run_id(self.root, self.args, today=getattr(self.args, "today", None))
+        self.run_mode = mode
+        self.run_skip_note = note
+        return rid
 
 
 # ----------------------------------------------------------------------------- small helpers
@@ -663,6 +692,228 @@ def extract_vod_id(val):
     return m.group(1) if m else s
 
 
+# Flags that choose a video or change what a run will clip. Auto-resume requires every
+# one of these that you passed to agree with the unfinished run. See PIPELINE.md.
+SELECTIVE_KEYS = (
+    "vod", "streamer", "topic", "keywords", "creator", "clips", "clips_per_hour",
+    "layout", "any_length", "min_minutes", "max_age_days",
+)
+OPTION_LABELS = SELECTIVE_KEYS
+
+
+def _json_num(v):
+    f = float(v)
+    return int(f) if f.is_integer() else f
+
+
+def _norm_token(v):
+    return re.sub(r"\s+", " ", str(v).strip()).casefold()
+
+
+def request_signature(args):
+    """Explicit source and option flags on this invocation. Omitted flags are absent."""
+    sig = {}
+    if getattr(args, "manual", False):
+        sig["manual"] = True
+    vod = getattr(args, "vod", None)
+    if vod:
+        sig["vod"] = extract_vod_id(vod)
+    for k in ("streamer", "topic", "keywords", "creator", "layout"):
+        v = getattr(args, k, None)
+        if v:
+            sig[k] = str(v).strip()
+    clips = getattr(args, "clips", None)
+    if clips:
+        sig["clips"] = int(clips)
+    cph = getattr(args, "clips_per_hour", None)
+    if cph is not None:
+        sig["clips_per_hour"] = int(cph)
+    if getattr(args, "any_length", False):
+        sig["any_length"] = True
+    mm = getattr(args, "min_minutes", None)
+    if mm is not None:
+        sig["min_minutes"] = _json_num(mm)
+    mad = getattr(args, "max_age_days", None)
+    if mad is not None:
+        sig["max_age_days"] = int(mad)
+    return sig
+
+
+def signature_is_selective(sig):
+    return any(k in (sig or {}) for k in SELECTIVE_KEYS)
+
+
+def saved_signature(run):
+    """Vod and options recorded on a run. Vod falls back to run['vod']['id']; streamer/topic/layout to overrides."""
+    run = run or {}
+    req = run.get("request") if isinstance(run.get("request"), dict) else {}
+    ov = run.get("overrides") if isinstance(run.get("overrides"), dict) else {}
+    vod_obj = run.get("vod") if isinstance(run.get("vod"), dict) else {}
+    out = {}
+    vod = req.get("vod") or vod_obj.get("id") or ""
+    if vod:
+        out["vod"] = extract_vod_id(str(vod)) or str(vod)
+    for k in ("streamer", "topic", "keywords", "creator", "layout"):
+        v = req.get(k) or ov.get(k)
+        if v:
+            out[k] = str(v).strip()
+    if req.get("clips") not in (None, ""):
+        out["clips"] = int(req["clips"])
+    if req.get("clips_per_hour") is not None:
+        out["clips_per_hour"] = int(req["clips_per_hour"])
+    if "any_length" in req:
+        out["any_length"] = bool(req["any_length"])
+    elif ov.get("min_vod_s") == 0:
+        out["any_length"] = True
+    if req.get("min_minutes") is not None:
+        out["min_minutes"] = _json_num(req["min_minutes"])
+    elif ov.get("min_vod_s") not in (None, 0):
+        out["min_minutes"] = _json_num(ov["min_vod_s"] / 60.0)
+    if req.get("max_age_days") is not None:
+        out["max_age_days"] = int(req["max_age_days"])
+    elif ov.get("max_vod_age_days") is not None:
+        out["max_age_days"] = int(ov["max_vod_age_days"])
+    return out
+
+
+def _same_value(key, requested, saved):
+    if key == "vod":
+        return extract_vod_id(str(requested)) == extract_vod_id(str(saved))
+    if key in ("clips", "clips_per_hour", "max_age_days"):
+        return int(requested) == int(saved)
+    if key == "min_minutes":
+        return abs(float(requested) - float(saved)) < 1e-6
+    if key == "any_length":
+        return bool(requested) == bool(saved)
+    if key == "streamer":
+        return _norm_token(requested).lstrip("@") == _norm_token(saved).lstrip("@")
+    return _norm_token(requested) == _norm_token(saved)
+
+
+def run_matches_request(run, sig):
+    """True when every selective flag on sig agrees with the run. A request with none matches any run."""
+    if not signature_is_selective(sig):
+        return True
+    saved = saved_signature(run)
+    for k in SELECTIVE_KEYS:
+        if k not in sig:
+            continue
+        if k not in saved or not _same_value(k, sig[k], saved[k]):
+            return False
+    return True
+
+
+def _mismatch_reason(run, sig):
+    saved = saved_signature(run)
+    bits = []
+    for k in SELECTIVE_KEYS:
+        if k not in sig:
+            continue
+        if k not in saved:
+            bits.append(f"{k}={sig[k]} not recorded on that run")
+        elif not _same_value(k, sig[k], saved[k]):
+            bits.append(f"saved {k}={saved[k]} != requested {sig[k]}")
+    return "; ".join(bits) or "request does not match saved options"
+
+
+def candidate_run_ids(day, manual):
+    base = f"{day}-manual" if manual else day
+    return [base] + [f"{base}-{k}" for k in range(2, 50)]
+
+
+def run_json_path(work_root, run_id):
+    return os.path.join(work_root, "work", run_id, "run.json")
+
+
+def read_run_json(work_root, run_id):
+    path = run_json_path(work_root, run_id)
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def run_unfinished(run):
+    stages = (run or {}).get("stages") or {}
+    return stages.get("deliver") != "done"
+
+
+def format_run_banner(run_id, vod_id, mode):
+    return f"RUN {run_id} vod={vod_id or 'pending'} {mode}"
+
+
+def format_saved_options(run):
+    sig = saved_signature(run)
+    parts = []
+    for k in OPTION_LABELS:
+        if k not in sig:
+            continue
+        v = sig[k]
+        if v is False or v is None or v == "":
+            continue
+        shown = str(int(v)) if isinstance(v, float) and v.is_integer() else v
+        parts.append(f"{k}={shown}")
+    body = ", ".join(parts) if parts else "(none recorded)"
+    return "resumed saved options: " + body
+
+
+def banner_vod(args, run, mode):
+    saved = saved_signature(run).get("vod") if run else ""
+    asked = extract_vod_id(args.vod) if getattr(args, "vod", None) else ""
+    if mode == "resumed" and saved:
+        return saved
+    return asked or saved or "pending"
+
+
+def resolve_run_id(work_root, args, today=None):
+    """Pick (run_id, mode, skip_note).
+
+    mode is 'resumed' or 'new'. skip_note is set when a new id was chosen because an
+    unfinished run did not match this request.
+
+    * --run ID always selects that id (resumed if its run.json exists, otherwise new).
+    * --new always allocates the next free same-day id.
+    * all, or any command that passes a source/option flag: resume the oldest unfinished
+      same-kind run whose saved vod and options agree with every flag passed. A request
+      with no such flags matches any unfinished run. Otherwise allocate the next free id.
+    * A single stage with no such flags keeps the newest same-kind run (or today's base id).
+    """
+    if today is None:
+        today = dt.date.today().isoformat()
+    manual = bool(getattr(args, "manual", False))
+    explicit = (getattr(args, "run", None) or "").strip()
+    if explicit:
+        exists = os.path.exists(run_json_path(work_root, explicit))
+        return explicit, ("resumed" if exists else "new"), None
+    ids = candidate_run_ids(today, manual)
+    existing = [i for i in ids if os.path.exists(run_json_path(work_root, i))]
+    if getattr(args, "new", False):
+        return next(i for i in ids if i not in existing), "new", None
+    sig = request_signature(args)
+    selective = signature_is_selective(sig)
+    if getattr(args, "cmd", None) == "all" or selective:
+        skipped = []
+        for i in existing:
+            run = read_run_json(work_root, i)
+            if not run or not run_unfinished(run):
+                continue
+            if run_matches_request(run, sig):
+                return i, "resumed", None
+            if selective:
+                skipped.append((i, _mismatch_reason(run, sig)))
+        new_id = next(i for i in ids if i not in existing)
+        note = None
+        if skipped:
+            sid, why = skipped[0]
+            note = f"not resuming {sid} ({why})"
+        return new_id, "new", note
+    if existing:
+        return existing[-1], "resumed", None
+    return ids[0], "new", None
+
+
 def match_creator_from_meta(meta, cfg):
     """Match a video's yt-dlp metadata to a configured creator key, if any."""
     if not meta:
@@ -690,6 +941,14 @@ def match_creator_from_meta(meta, cfg):
 
 
 def st_find_vod(ctx):
+    if getattr(ctx, "locked_vod", False):
+        vod = ctx.run.get("vod") if isinstance(ctx.run.get("vod"), dict) else {}
+        vid = vod.get("id") or saved_signature(ctx.run).get("vod")
+        if vid:
+            if not vod.get("id"):
+                ctx.run["vod"] = {"id": vid, "url": f"https://www.youtube.com/watch?v={vid}"}
+            ctx.log(f"find_vod keeps saved vod {vid}")
+            return
     cfg = ctx.cfg
     pre = ytu.cookies_preflight(cfg)
     if pre:
@@ -2434,7 +2693,7 @@ def reset_after(ctx, name):
         ctx.run["stages"].pop(s, None)
 
 
-def main():
+def build_parser():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cmd", choices=[
         "check", "all", "status", "render_example", "retitle", "retrim", "cookies", "doctor",
@@ -2442,7 +2701,8 @@ def main():
     ] + STAGES)
     ap.add_argument("file", nargs="?")
     ap.add_argument("--config", default=os.path.join(ROOT, "config.json"))
-    ap.add_argument("--run"); ap.add_argument("--new", action="store_true")
+    ap.add_argument("--run", help="resume this run id exactly. A different --vod is ignored; omit --run to clip another video")
+    ap.add_argument("--new", action="store_true", help="allocate a fresh same-day run id; do not resume an unfinished run")
     ap.add_argument("--mock-llm", action="store_true"); ap.add_argument("--clips", type=int, help="fixed clip count for this run (overrides per-hour)")
     ap.add_argument("--clips-per-hour", type=int, nargs="?", const=2, default=None,
                     help="per-hour mode: clips = floor(VOD hours) * N (default N=2)")
@@ -2468,10 +2728,22 @@ def main():
     ap.add_argument("--queue-order", choices=list(YT.QUEUE_ORDERS), default=None, help="queue batch ordering: round_robin or fifo")
     ap.add_argument("--upload-dry-run", action="store_true", help="preview YouTube upload metadata without uploading")
     ap.add_argument("--output-root", help="override config output_root (testing)")
-    a = ap.parse_args()
+    return ap
+
+
+def parse_cli(argv=None):
+    """Parse run_daily argv. Joins multi-word --streamer/--topic/--keywords and implies --manual."""
+    a = build_parser().parse_args(argv)
     for k in ("streamer", "topic", "keywords"):  # allow unquoted multi-word values: --topic gta 6
         if isinstance(getattr(a, k), list):
             setattr(a, k, " ".join(getattr(a, k)))
+    if (a.streamer or a.topic or a.keywords or a.any_length or a.min_minutes is not None) and not a.run:
+        a.manual = True  # a custom streamer/topic is always an on-demand run
+    return a
+
+
+def main():
+    a = parse_cli()
     cfg = load_cfg(a.config)
     if a.output_root:
         cfg["output_root"] = X(a.output_root)
@@ -2530,8 +2802,6 @@ def main():
             result = {"ok": False, "error": str(e)[:500]}
             print("RESULT " + json.dumps(result), flush=True)
             sys.exit(1)
-    if (a.streamer or a.topic or a.keywords or a.any_length or a.min_minutes is not None) and not a.run:
-        a.manual = True  # a custom streamer/topic is always an on-demand run
     ctx = Ctx(cfg, a)
     if a.cmd not in ("check", "status", "yt_auth", "yt_status", "queue_status", "upload_queue", "enqueue") and (
             a.streamer or a.topic or a.keywords or a.layout or a.any_length or a.min_minutes is not None or a.max_age_days is not None or ctx.run.get("overrides")):
