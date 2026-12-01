@@ -113,7 +113,6 @@
       "_avatar_note": "Peanut avatar position at 1920x1080 (bottom-left). Rendered as gameplay + enlarged avatar in the corner."
     }
   ],
-  "first_creator": "peanut",
   "layout": "auto",
   "_layout_note": "Vertical layout. auto = cam overlay -> split/avatar; stream with a real face cam -> face (face-tracking 9:16 crop); anything else (regular horizontal video, no face cam) -> auto_nonstream_layout (smart motion/face tracking crop by default, or blur). Or force one for every clip: smart | face | blur | crop. CLI: --layout.",
   "fallback_streamers": [
@@ -211,6 +210,22 @@
   "_deliver_batch_note": "Clips are delivered in <date folder>/Batch 1, Batch 2, ... with N clips each, each with its own Descriptions & Hashtags.txt. 0 = all clips flat in the date folder.",
   "per_clip_trim": true,
   "per_clip_titles": true,
+  "youtube": {
+    "enabled": false,
+    "client_secrets_path": "state/youtube_client_secret.json",
+    "token_path": "state/youtube_token.json",
+    "privacy_status": "private",
+    "category_id": "20",
+    "made_for_kids": false,
+    "append_shorts_hashtag": true,
+    "include_source_credit": false,
+    "schedule_spacing_hours": 0,
+    "schedule_delay_minutes": 30,
+    "notify_subscribers": true,
+    "default_language": "en",
+    "max_uploads_per_run": 6,
+    "_youtube_note": "Direct YouTube Shorts upload via YouTube Data API v3. Unverified Google Cloud OAuth apps upload as private drafts regardless of privacy_status. Free API quota is 10,000 units/day (~6 uploads/day at 1,600 units each)."
+  },
   "_clip_length_note": "2026-11-19: clips are 12-45 s, whatever the story needs. Each pick gets a trim pass (word-level timestamps) that starts at the setup and ends after the reaction, then cuts snap to speech pauses.",
   "_llm_note": "The pipeline calls llama-swap (llama.cpp) at llm.base_url, model swift-1.5-qwen3.8-27b (vision). Models load on demand; the first request may take tens of seconds. Stay within 65K context (max_prompt_tokens + max_tokens). Do not load other big models during a run. timeout_s covers that first load. ensure_server checks GET /v1/models; unload_others, if true, unloads other llama-swap models before a judgment stage."
 }

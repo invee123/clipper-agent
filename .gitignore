@@ -2,6 +2,9 @@
 work/
 logs/
 state/
+# YouTube OAuth secrets
+*client_secret*.json
+youtube_token.json
 venv/
 .venv/
 models/

@@ -1,0 +1,1051 @@
+#!/usr/bin/env python3
+"""Direct YouTube Shorts upload & OAuth 2.0 helper (YouTube Data API v3).
+
+Zero external dependencies beyond `requests` (already in requirements.txt) and
+Python 3.12 stdlib. Implements:
+  - Google OAuth 2.0 loopback flow with PKCE (RFC 8252 / S256)
+  - Automatic access token refresh and token revocation
+  - Live channel verification (channels.list?mine=true)
+  - YouTube Data API v3 Resumable Upload Protocol (chunked with retry/resume)
+  - Shorts metadata formatting (title_note ?, 100-char limit, #shorts, tags, publishAt)
+"""
+import base64
+import datetime as dt
+import hashlib
+import html
+import json
+import os
+import re
+import secrets
+import threading
+import time
+import urllib.parse
+import webbrowser
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+import requests
+
+SCOPES = [
+    "https://www.googleapis.com/auth/youtube.upload",
+    "https://www.googleapis.com/auth/youtube.readonly",
+]
+
+GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
+GOOGLE_REVOKE_URL = "https://oauth2.googleapis.com/revoke"
+YT_CHANNELS_URL = "https://www.googleapis.com/youtube/v3/channels"
+YT_UPLOAD_URL = "https://www.googleapis.com/upload/youtube/v3/videos"
+
+PRIVACY_MODES = ("private", "unlisted", "public")
+
+DEFAULT_YOUTUBE_CFG = {
+    "enabled": False,
+    "client_secrets_path": "state/youtube_client_secret.json",
+    "token_path": "state/youtube_token.json",
+    "privacy_status": "private",
+    "category_id": "20",
+    "made_for_kids": False,
+    "append_shorts_hashtag": True,
+    "include_source_credit": False,
+    "schedule_spacing_hours": 0,
+    "schedule_delay_minutes": 30,
+    "notify_subscribers": True,
+    "default_language": "en",
+    "max_uploads_per_run": 6,
+}
+
+SETTINGS_KEYS = (
+    "enabled",
+    "privacy_status",
+    "category_id",
+    "made_for_kids",
+    "append_shorts_hashtag",
+    "include_source_credit",
+    "schedule_spacing_hours",
+    "schedule_delay_minutes",
+    "notify_subscribers",
+    "default_language",
+    "max_uploads_per_run",
+)
+
+
+class YouTubeError(RuntimeError):
+    """Base error for YouTube API / upload failures."""
+
+
+class YouTubeAuthError(YouTubeError):
+    """OAuth credential, consent, token, or channel authentication error."""
+
+
+class YouTubeQuotaError(YouTubeError):
+    """YouTube Data API daily quota or upload limit exceeded."""
+
+
+def _resolve_path(raw_path, base_dir):
+    s = str(raw_path or "").strip()
+    if not s:
+        return ""
+    expanded = os.path.expanduser(s)
+    if not os.path.isabs(expanded):
+        expanded = os.path.join(base_dir, expanded)
+    return os.path.abspath(expanded)
+
+
+def resolve_youtube_cfg(cfg, work_root):
+    """Merge DEFAULT_YOUTUBE_CFG with cfg['youtube'] and resolve credential paths."""
+    raw = cfg.get("youtube") if isinstance(cfg, dict) and isinstance(cfg.get("youtube"), dict) else {}
+    merged = dict(DEFAULT_YOUTUBE_CFG)
+    for k, v in raw.items():
+        if not k.startswith("_") and v is not None:
+            merged[k] = v
+
+    merged["enabled"] = bool(merged.get("enabled", False))
+    priv = str(merged.get("privacy_status") or "private").strip().lower()
+    merged["privacy_status"] = priv if priv in PRIVACY_MODES else "private"
+    merged["category_id"] = str(merged.get("category_id") or "20").strip() or "20"
+    merged["made_for_kids"] = bool(merged.get("made_for_kids", False))
+    merged["append_shorts_hashtag"] = bool(merged.get("append_shorts_hashtag", True))
+    merged["include_source_credit"] = bool(merged.get("include_source_credit", False))
+    try:
+        merged["schedule_spacing_hours"] = max(0.0, float(merged.get("schedule_spacing_hours", 0) or 0))
+    except (TypeError, ValueError):
+        merged["schedule_spacing_hours"] = 0.0
+    try:
+        merged["schedule_delay_minutes"] = max(0, int(merged.get("schedule_delay_minutes", 30) or 0))
+    except (TypeError, ValueError):
+        merged["schedule_delay_minutes"] = 30
+    merged["notify_subscribers"] = bool(merged.get("notify_subscribers", True))
+    merged["default_language"] = str(merged.get("default_language") or "en").strip()
+    try:
+        merged["max_uploads_per_run"] = max(1, int(merged.get("max_uploads_per_run", 6) or 6))
+    except (TypeError, ValueError):
+        merged["max_uploads_per_run"] = 6
+
+    merged["client_secrets_path_raw"] = str(merged.get("client_secrets_path") or DEFAULT_YOUTUBE_CFG["client_secrets_path"])
+    merged["token_path_raw"] = str(merged.get("token_path") or DEFAULT_YOUTUBE_CFG["token_path"])
+    merged["client_secrets_path"] = _resolve_path(merged["client_secrets_path_raw"], work_root)
+    merged["token_path"] = _resolve_path(merged["token_path_raw"], work_root)
+    return merged
+
+
+def safe_settings_view(yt_cfg):
+    """Return UI-safe subset of resolved YouTube config (no secret values)."""
+    return {k: yt_cfg.get(k, DEFAULT_YOUTUBE_CFG.get(k)) for k in SETTINGS_KEYS}
+
+
+def mask_client_id(client_id):
+    """Mask middle portion of a Google OAuth client_id for safe display."""
+    s = str(client_id or "").strip()
+    if not s:
+        return None
+    if len(s) <= 18:
+        return s[:4] + "..." + s[-4:]
+    suffix = ".apps.googleusercontent.com"
+    if s.endswith(suffix):
+        head = s[: -len(suffix)]
+        if len(head) > 10:
+            return f"{head[:6]}...{head[-4:]}{suffix}"
+        return f"{head[:4]}...{suffix}"
+    return f"{s[:8]}...{s[-8:]}"
+
+
+def _atomic_write_secret(path, obj):
+    """Atomically write JSON with 0o600 permissions."""
+    parent = os.path.dirname(os.path.abspath(path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+    payload = json.dumps(obj, indent=2) + "\n"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(payload)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+        os.chmod(path, 0o600)
+    except Exception:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def parse_client_secrets(source):
+    """Parse Google OAuth client secrets from a file path, raw JSON string, or dict.
+
+    Supports Google Cloud Console 'installed', 'web', and flat {'client_id', 'client_secret'}.
+    """
+    data = None
+    if isinstance(source, dict):
+        data = source
+    elif isinstance(source, (str, os.PathLike)):
+        s = os.fspath(source).strip()
+        if not s:
+            raise YouTubeAuthError("Client secrets input is empty.")
+        if s.startswith("{"):
+            try:
+                data = json.loads(s)
+            except json.JSONDecodeError as e:
+                raise YouTubeAuthError(f"Invalid client secrets JSON: {e}") from e
+        else:
+            path = os.path.abspath(os.path.expanduser(s))
+            if not os.path.exists(path):
+                raise YouTubeAuthError(f"YouTube client secrets file not found: {path}")
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+            except (OSError, json.JSONDecodeError) as e:
+                raise YouTubeAuthError(f"Failed to read client secrets ({path}): {e}") from e
+    else:
+        raise YouTubeAuthError("Unsupported client secrets format.")
+
+    if not isinstance(data, dict):
+        raise YouTubeAuthError("Client secrets JSON must be an object.")
+
+    client_type = "installed"
+    inner = data
+    if isinstance(data.get("installed"), dict):
+        client_type = "installed"
+        inner = data["installed"]
+    elif isinstance(data.get("web"), dict):
+        client_type = "web"
+        inner = data["web"]
+
+    client_id = str(inner.get("client_id") or "").strip()
+    client_secret = str(inner.get("client_secret") or "").strip()
+    if not client_id or not client_secret:
+        raise YouTubeAuthError(
+            "Client secrets must contain non-empty 'client_id' and 'client_secret' "
+            "(download Desktop App OAuth JSON from Google Cloud Console)."
+        )
+
+    redirect_uris = inner.get("redirect_uris")
+    if not isinstance(redirect_uris, list):
+        redirect_uris = ["http://localhost"]
+
+    return {
+        "client_type": client_type,
+        "client_id": client_id,
+        "client_secret": client_secret,
+        "auth_uri": str(inner.get("auth_uri") or GOOGLE_AUTH_URL).strip() or GOOGLE_AUTH_URL,
+        "token_uri": str(inner.get("token_uri") or GOOGLE_TOKEN_URL).strip() or GOOGLE_TOKEN_URL,
+        "redirect_uris": [str(u) for u in redirect_uris if u],
+    }
+
+
+def save_client_secrets(path, raw_json_or_dict):
+    """Validate and save OAuth client secrets to path with 0o600 permissions."""
+    info = parse_client_secrets(raw_json_or_dict)
+    raw_obj = None
+    if isinstance(raw_json_or_dict, dict):
+        raw_obj = raw_json_or_dict
+    elif isinstance(raw_json_or_dict, str) and raw_json_or_dict.strip().startswith("{"):
+        raw_obj = json.loads(raw_json_or_dict)
+
+    if isinstance(raw_obj, dict) and ("installed" in raw_obj or "web" in raw_obj):
+        to_write = raw_obj
+    else:
+        to_write = {
+            info["client_type"]: {
+                "client_id": info["client_id"],
+                "client_secret": info["client_secret"],
+                "auth_uri": info["auth_uri"],
+                "token_uri": info["token_uri"],
+                "redirect_uris": info["redirect_uris"] or ["http://localhost"],
+            }
+        }
+    _atomic_write_secret(path, to_write)
+    return info
+
+
+def load_token(token_path):
+    """Load saved OAuth token JSON if present, else None."""
+    if not token_path or not os.path.exists(token_path):
+        return None
+    try:
+        with open(token_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else None
+    except (OSError, json.JSONDecodeError) as e:
+        raise YouTubeAuthError(f"Corrupted YouTube token file ({token_path}): {e}") from e
+
+
+def save_token(token_path, token_data):
+    """Save OAuth token dict atomically with 0o600 permissions."""
+    _atomic_write_secret(token_path, token_data)
+
+
+def build_pkce_pair():
+    """Generate RFC 7636 PKCE (code_verifier, code_challenge) using S256."""
+    verifier = secrets.token_urlsafe(64)
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    return verifier, challenge
+
+
+def build_auth_url(client_info, redirect_uri, state, code_challenge):
+    """Construct Google OAuth 2.0 authorization URL with PKCE and offline access."""
+    params = {
+        "client_id": client_info["client_id"],
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "scope": " ".join(SCOPES),
+        "access_type": "offline",
+        "prompt": "consent",
+        "include_granted_scopes": "true",
+        "state": state,
+        "code_challenge": code_challenge,
+        "code_challenge_method": "S256",
+    }
+    base = client_info.get("auth_uri") or GOOGLE_AUTH_URL
+    return f"{base}?{urllib.parse.urlencode(params)}"
+
+
+def _extract_google_error(resp):
+    """Extract concise Google OAuth or Data API error message and reason."""
+    reason = ""
+    msg = ""
+    try:
+        body = resp.json()
+    except Exception:
+        body = None
+
+    if isinstance(body, dict):
+        if isinstance(body.get("error"), dict):
+            err = body["error"]
+            msg = str(err.get("message") or "")
+            errors = err.get("errors")
+            if isinstance(errors, list) and errors and isinstance(errors[0], dict):
+                reason = str(errors[0].get("reason") or "")
+        elif body.get("error"):
+            reason = str(body.get("error") or "")
+            desc = str(body.get("error_description") or "")
+            msg = f"{reason}: {desc}" if desc else reason
+
+    if not msg:
+        text = (resp.text or "").strip()
+        msg = text[:300] if text else f"HTTP {resp.status_code}"
+    return msg, reason
+
+
+def exchange_code_for_token(client_info, code, redirect_uri, code_verifier, timeout=30):
+    """Exchange OAuth authorization code + PKCE verifier for access & refresh tokens."""
+    token_uri = client_info.get("token_uri") or GOOGLE_TOKEN_URL
+    data = {
+        "code": code,
+        "client_id": client_info["client_id"],
+        "client_secret": client_info["client_secret"],
+        "redirect_uri": redirect_uri,
+        "grant_type": "authorization_code",
+        "code_verifier": code_verifier,
+    }
+    try:
+        resp = requests.post(token_uri, data=data, timeout=timeout)
+    except requests.RequestException as e:
+        raise YouTubeAuthError(f"Network error contacting Google OAuth token endpoint: {e}") from e
+
+    if resp.status_code != 200:
+        msg, _ = _extract_google_error(resp)
+        raise YouTubeAuthError(f"Google token exchange failed ({resp.status_code}): {msg}")
+
+    payload = resp.json()
+    access_token = payload.get("access_token")
+    if not access_token:
+        raise YouTubeAuthError("Google token response did not include an access_token.")
+
+    now = time.time()
+    expires_in = int(payload.get("expires_in") or 3600)
+    return {
+        "access_token": access_token,
+        "refresh_token": payload.get("refresh_token") or "",
+        "token_type": payload.get("token_type") or "Bearer",
+        "scope": payload.get("scope") or " ".join(SCOPES),
+        "expires_at": now + expires_in,
+        "obtained_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+
+
+def refresh_access_token(client_info, token_data, token_path=None, timeout=30):
+    """Refresh an expired access token using the stored refresh_token."""
+    refresh_token = (token_data or {}).get("refresh_token")
+    if not refresh_token:
+        raise YouTubeAuthError(
+            "No refresh_token available. Please reconnect your YouTube account to grant offline access."
+        )
+
+    token_uri = client_info.get("token_uri") or GOOGLE_TOKEN_URL
+    data = {
+        "client_id": client_info["client_id"],
+        "client_secret": client_info["client_secret"],
+        "refresh_token": refresh_token,
+        "grant_type": "refresh_token",
+    }
+    try:
+        resp = requests.post(token_uri, data=data, timeout=timeout)
+    except requests.RequestException as e:
+        raise YouTubeAuthError(f"Network error refreshing YouTube token: {e}") from e
+
+    if resp.status_code != 200:
+        msg, reason = _extract_google_error(resp)
+        if reason == "invalid_grant":
+            raise YouTubeAuthError(
+                "YouTube authorization expired or was revoked. Please reconnect your YouTube account."
+            )
+        raise YouTubeAuthError(f"Failed to refresh YouTube token ({resp.status_code}): {msg}")
+
+    payload = resp.json()
+    access_token = payload.get("access_token")
+    if not access_token:
+        raise YouTubeAuthError("Google refresh response did not include an access_token.")
+
+    now = time.time()
+    expires_in = int(payload.get("expires_in") or 3600)
+    updated = dict(token_data)
+    updated["access_token"] = access_token
+    if payload.get("refresh_token"):
+        updated["refresh_token"] = payload["refresh_token"]
+    if payload.get("scope"):
+        updated["scope"] = payload["scope"]
+    updated["token_type"] = payload.get("token_type") or updated.get("token_type") or "Bearer"
+    updated["expires_at"] = now + expires_in
+    updated["refreshed_at"] = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    if token_path:
+        save_token(token_path, updated)
+    return updated
+
+
+def get_valid_access_token(client_secrets_path, token_path):
+    """Return a valid (access_token, token_data), refreshing automatically if expired."""
+    if not os.path.exists(client_secrets_path):
+        raise YouTubeAuthError(
+            f"YouTube OAuth credentials not found ({client_secrets_path}). "
+            "Configure them in the GUI (YouTube Shorts card) or place your Google Desktop OAuth JSON there."
+        )
+    client_info = parse_client_secrets(client_secrets_path)
+    token_data = load_token(token_path)
+    if not token_data or not (token_data.get("access_token") or token_data.get("refresh_token")):
+        raise YouTubeAuthError(
+            "YouTube account is not connected yet. Connect in the GUI or run: venv/bin/python bin/run_daily.py yt_auth"
+        )
+
+    expires_at = float(token_data.get("expires_at") or 0)
+    if not token_data.get("access_token") or expires_at <= time.time() + 60:
+        token_data = refresh_access_token(client_info, token_data, token_path=token_path)
+
+    return token_data["access_token"], token_data
+
+
+def fetch_channel_info(access_token, timeout=20):
+    """Fetch authenticated user's YouTube channel metadata via channels.list?mine=true."""
+    try:
+        resp = requests.get(
+            YT_CHANNELS_URL,
+            params={"part": "snippet,statistics", "mine": "true"},
+            headers={"Authorization": f"Bearer {access_token}"},
+            timeout=timeout,
+        )
+    except requests.RequestException as e:
+        raise YouTubeAuthError(f"Network error checking YouTube channel: {e}") from e
+
+    if resp.status_code != 200:
+        msg, reason = _extract_google_error(resp)
+        if reason in ("quotaExceeded", "dailyLimitExceeded"):
+            raise YouTubeQuotaError(f"YouTube API quota exceeded: {msg}")
+        raise YouTubeAuthError(f"YouTube channel check failed ({resp.status_code}): {msg}")
+
+    data = resp.json()
+    items = data.get("items") or []
+    if not items:
+        raise YouTubeAuthError(
+            "Signed-in Google account has no YouTube channel. Create a channel on youtube.com first."
+        )
+    item = items[0]
+    snip = item.get("snippet") or {}
+    stats = item.get("statistics") or {}
+    thumbs = snip.get("thumbnails") or {}
+    thumb_url = (
+        (thumbs.get("default") or {}).get("url")
+        or (thumbs.get("medium") or {}).get("url")
+        or ""
+    )
+    return {
+        "id": item.get("id") or "",
+        "title": snip.get("title") or "",
+        "custom_url": snip.get("customUrl") or "",
+        "thumbnail": thumb_url,
+        "subscriber_count": stats.get("subscriberCount"),
+        "video_count": stats.get("videoCount"),
+    }
+
+
+def _iso_from_epoch(ts):
+    if not ts:
+        return None
+    try:
+        return dt.datetime.fromtimestamp(float(ts), tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (TypeError, ValueError, OSError):
+        return None
+
+
+def get_connection_status(cfg, work_root, verify_live=True):
+    """Inspect YouTube OAuth setup, token status, and (optionally) live channel connection."""
+    yt_cfg = resolve_youtube_cfg(cfg, work_root)
+    sec_path = yt_cfg["client_secrets_path"]
+    tok_path = yt_cfg["token_path"]
+
+    status = {
+        "enabled": yt_cfg["enabled"],
+        "has_client_secrets": False,
+        "client_type": None,
+        "client_id_masked": None,
+        "client_secrets_path": sec_path,
+        "has_token": False,
+        "token_path": tok_path,
+        "connected": False,
+        "verified_live": False,
+        "channel": None,
+        "scopes": [],
+        "token_expires_at": None,
+        "error": None,
+        "warnings": [],
+        "settings": safe_settings_view(yt_cfg),
+    }
+
+    client_info = None
+    if os.path.exists(sec_path):
+        try:
+            client_info = parse_client_secrets(sec_path)
+            status["has_client_secrets"] = True
+            status["client_type"] = client_info["client_type"]
+            status["client_id_masked"] = mask_client_id(client_info["client_id"])
+            if client_info["client_type"] == "web":
+                status["warnings"].append(
+                    "OAuth client is type 'web'. Make sure this GUI's exact Redirect URI is listed under "
+                    "Authorized redirect URIs in Google Cloud Console (or switch to a 'Desktop app' client)."
+                )
+        except YouTubeAuthError as e:
+            status["error"] = str(e)
+
+    token_data = None
+    if os.path.exists(tok_path):
+        try:
+            token_data = load_token(tok_path)
+            if token_data:
+                status["has_token"] = True
+                raw_scope = token_data.get("scope") or ""
+                status["scopes"] = raw_scope.split() if isinstance(raw_scope, str) else list(raw_scope)
+                status["token_expires_at"] = _iso_from_epoch(token_data.get("expires_at"))
+                if isinstance(token_data.get("channel"), dict):
+                    status["channel"] = token_data["channel"]
+        except YouTubeAuthError as e:
+            status["error"] = str(e)
+
+    if status["has_client_secrets"] and status["has_token"]:
+        if verify_live:
+            try:
+                access_token, refreshed_token = get_valid_access_token(sec_path, tok_path)
+                channel = fetch_channel_info(access_token)
+                status["connected"] = True
+                status["verified_live"] = True
+                status["channel"] = channel
+                status["token_expires_at"] = _iso_from_epoch(refreshed_token.get("expires_at"))
+                raw_scope = refreshed_token.get("scope") or ""
+                status["scopes"] = raw_scope.split() if isinstance(raw_scope, str) else list(raw_scope)
+                if refreshed_token.get("channel") != channel:
+                    refreshed_token["channel"] = channel
+                    try:
+                        save_token(tok_path, refreshed_token)
+                    except OSError:
+                        pass
+            except YouTubeError as e:
+                status["connected"] = False
+                status["error"] = str(e)
+        else:
+            has_usable = bool(token_data.get("refresh_token") or (
+                token_data.get("access_token") and float(token_data.get("expires_at") or 0) > time.time() + 60
+            ))
+            status["connected"] = has_usable
+            if not has_usable and not status["error"]:
+                status["error"] = "Saved token has no refresh token and is expired; reconnect your account."
+
+    if yt_cfg["privacy_status"] == "public":
+        status["warnings"].append(
+            "Unverified Google Cloud OAuth projects are locked to 'private' by YouTube until verified."
+        )
+
+    return status
+
+
+def disconnect(token_path):
+    """Best-effort revoke saved OAuth token with Google and remove local token file."""
+    tok = None
+    try:
+        tok = load_token(token_path)
+    except YouTubeError:
+        tok = None
+
+    if isinstance(tok, dict):
+        revoke_target = tok.get("refresh_token") or tok.get("access_token")
+        if revoke_target:
+            try:
+                requests.post(
+                    GOOGLE_REVOKE_URL,
+                    params={"token": revoke_target},
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
+                    timeout=10,
+                )
+            except requests.RequestException:
+                pass
+
+    removed = False
+    if token_path and os.path.exists(token_path):
+        try:
+            os.remove(token_path)
+            removed = True
+        except OSError:
+            pass
+    return removed
+
+
+def render_oauth_result_html(ok, title, detail, channel=None, post_message=False):
+    """Render clean dark-themed HTML response for OAuth browser callback."""
+    safe_title = html.escape(str(title))
+    safe_detail = html.escape(str(detail))
+    badge_bg = "rgba(34,197,94,0.16)" if ok else "rgba(239,68,68,0.16)"
+    badge_fg = "#86efac" if ok else "#fca5a5"
+    badge_txt = "Connected" if ok else "Authentication Failed"
+
+    chan_html = ""
+    if ok and isinstance(channel, dict) and channel.get("title"):
+        handle = f" ({html.escape(channel['custom_url'])})" if channel.get("custom_url") else ""
+        chan_html = f'<div class="chan">{html.escape(channel["title"])}{handle}</div>'
+
+    pm_script = ""
+    if post_message:
+        payload = json.dumps({
+            "type": "yt_oauth_done",
+            "ok": bool(ok),
+            "error": None if ok else str(detail),
+            "channel": channel if ok else None,
+        })
+        auto_close = "setTimeout(function(){ window.close(); }, 1400);" if ok else ""
+        pm_script = (
+            "<script>"
+            "try {"
+            "  if (window.opener) {"
+            f"    window.opener.postMessage({payload}, window.location.origin);"
+            "  }"
+            "} catch (e) {}"
+            f"{auto_close}"
+            "</script>"
+        )
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>{safe_title}</title>
+<style>
+  body {{ margin:0; background:#0f1117; color:#e6eaf2; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+          display:flex; align-items:center; justify-content:center; min-height:100vh; padding:24px; }}
+  .box {{ max-width:460px; width:100%; background:#161a23; border:1px solid #252b3b; border-radius:12px; padding:24px; text-align:center; }}
+  .badge {{ display:inline-block; padding:4px 12px; border-radius:999px; font-size:12px; font-weight:650;
+            background:{badge_bg}; color:{badge_fg}; margin-bottom:12px; }}
+  h1 {{ margin:0 0 8px 0; font-size:18px; }}
+  .chan {{ font-size:15px; font-weight:600; color:#93c5fd; margin-bottom:10px; }}
+  p {{ margin:0 0 18px 0; color:#8b95a7; font-size:13.5px; line-height:1.5; }}
+  button {{ background:#1c212d; color:#e6eaf2; border:1px solid #343d52; border-radius:8px; padding:8px 16px;
+            font-size:13px; cursor:pointer; }}
+  button:hover {{ background:#232a39; }}
+</style>
+</head>
+<body>
+  <div class="box">
+    <div class="badge">{badge_txt}</div>
+    <h1>{safe_title}</h1>
+    {chan_html}
+    <p>{safe_detail}</p>
+    <button type="button" onclick="window.close()">Close Window</button>
+  </div>
+  {pm_script}
+</body>
+</html>"""
+
+
+def run_cli_oauth_flow(client_secrets_path, token_path, open_browser=True, timeout_s=180, log=print):
+    """Run interactive loopback OAuth 2.0 flow on an ephemeral localhost port (CLI)."""
+    client_info = parse_client_secrets(client_secrets_path)
+    state = secrets.token_urlsafe(24)
+    code_verifier, code_challenge = build_pkce_pair()
+
+    outcome = {"done": threading.Event(), "code": None, "error": None}
+
+    class _CallbackHandler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            pass
+
+        def _write_html(self, status_code, body_str):
+            raw = body_str.encode("utf-8")
+            self.send_response(status_code)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self):
+            parsed = urllib.parse.urlparse(self.path)
+            if parsed.path != "/oauth2callback":
+                self._write_html(404, render_oauth_result_html(False, "Not Found", "Unknown callback path."))
+                return
+            qs = urllib.parse.parse_qs(parsed.query)
+            got_state = (qs.get("state") or [""])[0]
+            if got_state != state:
+                outcome["error"] = "OAuth state mismatch (possible CSRF or stale tab)."
+                self._write_html(400, render_oauth_result_html(False, "State Mismatch", outcome["error"]))
+                outcome["done"].set()
+                return
+            if qs.get("error"):
+                err = (qs.get("error") or ["access_denied"])[0]
+                desc = (qs.get("error_description") or [""])[0]
+                outcome["error"] = f"{err}: {desc}" if desc else err
+                self._write_html(400, render_oauth_result_html(False, "Sign-In Cancelled", outcome["error"]))
+                outcome["done"].set()
+                return
+            code = (qs.get("code") or [""])[0]
+            if not code:
+                outcome["error"] = "Authorization response did not contain a code."
+                self._write_html(400, render_oauth_result_html(False, "Missing Code", outcome["error"]))
+                outcome["done"].set()
+                return
+            outcome["code"] = code
+            self._write_html(
+                200,
+                render_oauth_result_html(
+                    True,
+                    "Authorization Received",
+                    "You can close this tab and return to your terminal.",
+                ),
+            )
+            outcome["done"].set()
+
+    srv = HTTPServer(("127.0.0.1", 0), _CallbackHandler)
+    port = srv.server_address[1]
+    redirect_uri = f"http://127.0.0.1:{port}/oauth2callback"
+    auth_url = build_auth_url(client_info, redirect_uri, state, code_challenge)
+
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        log(f"Open this URL in your browser to authorize YouTube Shorts upload:\n  {auth_url}")
+        if open_browser:
+            try:
+                webbrowser.open(auth_url)
+            except Exception:
+                pass
+        log(f"Waiting up to {timeout_s}s for Google OAuth callback on {redirect_uri} ...")
+        if not outcome["done"].wait(timeout=timeout_s):
+            raise YouTubeAuthError(f"Timed out after {timeout_s}s waiting for Google OAuth callback.")
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    if outcome["error"]:
+        raise YouTubeAuthError(f"Google OAuth error: {outcome['error']}")
+
+    token_data = exchange_code_for_token(client_info, outcome["code"], redirect_uri, code_verifier)
+    channel = fetch_channel_info(token_data["access_token"])
+    token_data["channel"] = channel
+    save_token(token_path, token_data)
+    log(f"Connected YouTube channel: {channel['title']} ({channel.get('custom_url') or channel['id']})")
+    return channel
+
+
+def _sanitize_text(text):
+    """Remove angle brackets forbidden by YouTube metadata API and control chars."""
+    s = str(text or "")
+    s = re.sub(r"[<>]", "", s)
+    s = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", s)
+    return s
+
+
+def _truncate_clean(text, limit):
+    s = text.strip()
+    if len(s) <= limit:
+        return s
+    cut = s[:limit].rsplit(" ", 1)[0].strip()
+    return cut if len(cut) >= limit // 2 else s[:limit].strip()
+
+
+def build_video_metadata(pick, yt_cfg, vod_info=None, publish_at=None, privacy_override=None):
+    """Build YouTube Data API v3 videos.insert JSON body from a pipeline pick."""
+    raw_title = pick.get("title_note") or pick.get("title") or "Short Clip"
+    title = re.sub(r"\s+", " ", _sanitize_text(raw_title)).strip()
+    title = _truncate_clean(title, 100) or "Short Clip"
+
+    raw_tags = pick.get("tags") or []
+    hashtags = []
+    seen_hash = set()
+    for t in raw_tags:
+        s = re.sub(r"\s+", "", _sanitize_text(str(t))).strip()
+        if not s:
+            continue
+        if not s.startswith("#"):
+            s = "#" + s
+        low = s.lower()
+        if low not in seen_hash:
+            seen_hash.add(low)
+            hashtags.append(s)
+
+    if yt_cfg.get("append_shorts_hashtag", True) and "#shorts" not in seen_hash:
+        hashtags.insert(0, "#shorts")
+        seen_hash.add("#shorts")
+
+    # API tags array (without leading '#'), capped cleanly under YouTube's 500-char total budget
+    api_tags = []
+    seen_api = set()
+    tag_chars = 0
+    for h in hashtags:
+        clean = h.lstrip("#").strip()
+        if not clean:
+            continue
+        low = clean.lower()
+        if low in seen_api:
+            continue
+        cost = len(clean) + (3 if " " in clean else 1)
+        if tag_chars + cost > 450:
+            break
+        seen_api.add(low)
+        api_tags.append(clean)
+        tag_chars += cost
+
+    desc_parts = []
+    raw_desc = _sanitize_text(pick.get("desc") or "").strip()
+    if raw_desc:
+        desc_parts.append(raw_desc)
+    if hashtags:
+        desc_parts.append(" ".join(hashtags))
+    if yt_cfg.get("include_source_credit") and isinstance(vod_info, dict) and vod_info.get("url"):
+        desc_parts.append(f"Source: {vod_info['url']}")
+    description = "\n\n".join(desc_parts)
+    if len(description) > 5000:
+        description = description[:5000].rstrip()
+
+    privacy = (privacy_override or yt_cfg.get("privacy_status") or "private").strip().lower()
+    if privacy not in PRIVACY_MODES:
+        privacy = "private"
+
+    status_obj = {
+        "privacyStatus": "private" if publish_at else privacy,
+        "selfDeclaredMadeForKids": bool(yt_cfg.get("made_for_kids", False)),
+        "embeddable": True,
+    }
+    if publish_at:
+        status_obj["publishAt"] = publish_at
+
+    snippet_obj = {
+        "title": title,
+        "description": description,
+        "tags": api_tags,
+        "categoryId": str(yt_cfg.get("category_id") or "20"),
+    }
+    lang = str(yt_cfg.get("default_language") or "").strip()
+    if lang:
+        snippet_obj["defaultLanguage"] = lang
+
+    body = {
+        "snippet": snippet_obj,
+        "status": status_obj,
+    }
+    notify_subscribers = bool(yt_cfg.get("notify_subscribers", True))
+    return body, notify_subscribers
+
+
+def compute_schedule_times(count, spacing_hours, delay_minutes=30, now_utc=None):
+    """Return list of ISO-8601 UTC publishAt timestamps spaced by spacing_hours (or [None]*count)."""
+    if count <= 0:
+        return []
+    spacing = float(spacing_hours or 0)
+    if spacing <= 0:
+        return [None] * count
+    base = now_utc or dt.datetime.now(dt.timezone.utc)
+    if base.tzinfo is None:
+        base = base.replace(tzinfo=dt.timezone.utc)
+    start = base + dt.timedelta(minutes=max(0, int(delay_minutes or 0)))
+    return [
+        (start + dt.timedelta(hours=spacing * i)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        for i in range(count)
+    ]
+
+
+def _query_upload_offset(upload_uri, access_token, total_size, timeout=30):
+    """Query Google resumable upload session for currently received byte offset."""
+    resp = requests.put(
+        upload_uri,
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "Content-Length": "0",
+            "Content-Range": f"bytes */{total_size}",
+        },
+        timeout=timeout,
+    )
+    if resp.status_code in (200, 201):
+        return total_size, resp
+    if resp.status_code == 308:
+        rng = resp.headers.get("Range") or ""
+        m = re.search(r"bytes=0-(\d+)", rng)
+        return (int(m.group(1)) + 1 if m else 0), None
+    msg, _ = _extract_google_error(resp)
+    raise YouTubeError(f"Failed to query upload progress ({resp.status_code}): {msg}")
+
+
+def upload_video(
+    access_token,
+    video_path,
+    metadata_body,
+    notify_subscribers=True,
+    log=None,
+    chunk_size=8 * 1024 * 1024,
+    max_retries=4,
+    retry_base_sleep=2.0,
+):
+    """Upload an MP4 file to YouTube via the Resumable Upload Protocol."""
+    if not video_path or not os.path.exists(video_path):
+        raise YouTubeError(f"Video file not found: {video_path}")
+    total_size = os.path.getsize(video_path)
+    if total_size <= 0:
+        raise YouTubeError(f"Video file is empty: {video_path}")
+
+    # Google requires chunk sizes to be a multiple of 256 KB (262144 bytes)
+    unit = 262144
+    chunk_size = max(unit, (int(chunk_size) // unit) * unit)
+
+    init_headers = {
+        "Authorization": f"Bearer {access_token}",
+        "Content-Type": "application/json; charset=UTF-8",
+        "X-Upload-Content-Length": str(total_size),
+        "X-Upload-Content-Type": "video/mp4",
+    }
+    init_params = {
+        "uploadType": "resumable",
+        "part": "snippet,status",
+        "notifySubscribers": "true" if notify_subscribers else "false",
+    }
+    try:
+        init_resp = requests.post(
+            YT_UPLOAD_URL,
+            params=init_params,
+            headers=init_headers,
+            json=metadata_body,
+            timeout=60,
+        )
+    except requests.RequestException as e:
+        raise YouTubeError(f"Network error initiating YouTube upload: {e}") from e
+
+    if init_resp.status_code not in (200, 201):
+        msg, reason = _extract_google_error(init_resp)
+        if reason in ("quotaExceeded", "uploadLimitExceeded", "dailyLimitExceeded"):
+            raise YouTubeQuotaError(f"YouTube upload quota/limit reached ({reason}): {msg}")
+        if init_resp.status_code in (401, 403) and reason in ("authError", "unauthorized", "forbidden"):
+            raise YouTubeAuthError(f"YouTube upload unauthorized ({init_resp.status_code}): {msg}")
+        raise YouTubeError(f"YouTube upload init failed ({init_resp.status_code}): {msg}")
+
+    upload_uri = init_resp.headers.get("Location")
+    if not upload_uri:
+        raise YouTubeError("YouTube upload init response missing Location header.")
+
+    offset = 0
+    retries = 0
+    final_resp = None
+    mb_total = total_size / (1024 * 1024)
+
+    with open(video_path, "rb") as f:
+        while offset < total_size:
+            f.seek(offset)
+            chunk = f.read(chunk_size)
+            if not chunk:
+                break
+            end = offset + len(chunk) - 1
+            headers = {
+                "Authorization": f"Bearer {access_token}",
+                "Content-Type": "video/mp4",
+                "Content-Length": str(len(chunk)),
+                "Content-Range": f"bytes {offset}-{end}/{total_size}",
+            }
+            try:
+                resp = requests.put(upload_uri, headers=headers, data=chunk, timeout=180)
+            except requests.RequestException as e:
+                retries += 1
+                if retries > max_retries:
+                    raise YouTubeError(f"Upload failed after {max_retries} network retries: {e}") from e
+                sleep_s = retry_base_sleep * (2 ** (retries - 1))
+                if log:
+                    log(f"    upload network hiccup ({e}); retrying in {sleep_s:.0f}s ...")
+                time.sleep(sleep_s)
+                try:
+                    offset, done_resp = _query_upload_offset(upload_uri, access_token, total_size)
+                    if done_resp is not None:
+                        final_resp = done_resp
+                        break
+                except YouTubeError:
+                    pass
+                continue
+
+            if resp.status_code in (200, 201):
+                final_resp = resp
+                offset = total_size
+                break
+
+            if resp.status_code == 308:
+                retries = 0
+                rng = resp.headers.get("Range") or ""
+                m = re.search(r"bytes=0-(\d+)", rng)
+                offset = int(m.group(1)) + 1 if m else (end + 1)
+                if log:
+                    pct = int(round(100.0 * offset / total_size))
+                    log(f"    uploaded {offset / (1024 * 1024):.1f}/{mb_total:.1f} MB ({pct}%)")
+                continue
+
+            if resp.status_code in (429, 500, 502, 503, 504):
+                msg, reason = _extract_google_error(resp)
+                if reason in ("quotaExceeded", "uploadLimitExceeded", "dailyLimitExceeded"):
+                    raise YouTubeQuotaError(f"YouTube upload quota/limit reached ({reason}): {msg}")
+                retries += 1
+                if retries > max_retries:
+                    raise YouTubeError(f"Upload failed after {max_retries} retries ({resp.status_code}): {msg}")
+                sleep_s = retry_base_sleep * (2 ** (retries - 1))
+                if log:
+                    log(f"    upload HTTP {resp.status_code} ({msg}); retrying in {sleep_s:.0f}s ...")
+                time.sleep(sleep_s)
+                offset, done_resp = _query_upload_offset(upload_uri, access_token, total_size)
+                if done_resp is not None:
+                    final_resp = done_resp
+                    break
+                continue
+
+            msg, reason = _extract_google_error(resp)
+            if reason in ("quotaExceeded", "uploadLimitExceeded", "dailyLimitExceeded"):
+                raise YouTubeQuotaError(f"YouTube upload quota/limit reached ({reason}): {msg}")
+            raise YouTubeError(f"YouTube upload chunk rejected ({resp.status_code}): {msg}")
+
+    if final_resp is None:
+        raise YouTubeError("Upload loop ended without a completion response from YouTube.")
+
+    data = final_resp.json()
+    vid = data.get("id")
+    if not vid:
+        raise YouTubeError(f"YouTube upload response missing video id: {data}")
+
+    st = data.get("status") or {}
+    snip = data.get("snippet") or {}
+    return {
+        "video_id": vid,
+        "url": f"https://youtube.com/shorts/{vid}",
+        "studio_url": f"https://studio.youtube.com/video/{vid}/edit",
+        "title": snip.get("title") or metadata_body["snippet"]["title"],
+        "privacy_status": st.get("privacyStatus") or metadata_body["status"]["privacyStatus"],
+        "publish_at": st.get("publishAt") or metadata_body["status"].get("publishAt"),
+        "uploaded_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }

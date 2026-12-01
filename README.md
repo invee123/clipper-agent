@@ -3,7 +3,7 @@
 Makes vertical Shorts/TikTok/Reels clips from one big streamer's VOD every day and saves them to
 `~/Documents/Clips/YYYY-MM-DD/` (a second run on the same day goes to `YYYY-MM-DD-2`, and so on):
 the MP4s, named by their posting titles, plus `Descriptions & Hashtags.txt` (copy-paste blocks).
-There's no Google Drive and no sign-in of any kind.
+Optionally, you can connect your own YouTube channel via OAuth 2.0 to upload directly as YouTube Shorts.
 
 Defaults (all set in config.json, so the creators and counts can change): 1 clip per full hour of the VOD (floor(hours) x 1, min 2, max 6, minimum candidate score 8/10), about 28 s each (12 to 45 s), alternating Kai Cenat and TheBurntPeanut.
 There is no default topic. Pass `--topic` (and optional `--keywords`) when you want a subject; otherwise the pipeline infers the topic and hashtags from the chosen video after fetch. Creators, counts and the output folder live in `config.json`. Named setups (e.g. GTA 6) can live under `topic_presets` and are used only when you pass `--topic`.
@@ -116,7 +116,9 @@ while the box does TheBurntPeanut. After that, the two stay on opposite creators
 | path | what it is |
 |---|---|
 | `config.json` | every setting: output folder, topic, keywords, hashtags, creators, counts, yt-dlp, llama-swap, Whisper |
-| `bin/run_daily.py` | the pipeline (stages and the `check`/`status`/`render_example` commands) |
+| `bin/run_daily.py` | the pipeline (stages and the `check`/`status`/`yt_auth`/`yt_status`/`render_example` commands) |
+| `bin/youtube_upload.py` | YouTube Data API v3 OAuth 2.0 (PKCE) & resumable Shorts uploader |
+| `bin/gui.py`, `bin/gui.html`, `bin/gui.sh` | local web GUI for running the pipeline and setting up YouTube OAuth |
 | `bin/signals.py` | live-chat velocity, audio-energy spikes, hotspot windowing, silence jump-cutting, and `smart` motion/face tracking |
 | `bin/render.py` | cut, dead-air tightening, captions (.ass), audio mastering, punch-in zoom, layouts, encode |
 | `bin/llm.py` | llama-swap / llama.cpp client: strict JSON, retries, image input, `--mock-llm` |
@@ -139,3 +141,16 @@ at slightly lower quality per MB.
 - Clips are 12-45 s (`clip_min_s`/`clip_max_s`), whatever the story needs; never pad a short complete moment.
 - After picking, each clip gets a trim call (`trim_clip`, config `per_clip_trim`) that sees word-level timestamps ±20 s around the rough cut and returns a start at the setup (including the line that triggers the reaction) and an end after the reaction lands. Code then snaps the start to a sentence/speaker boundary and the end to the next speech pause, with short audio fades. The original rough cut is kept in `rough`.
 - Redo an old run's cuts: `bin/run_daily.py retrim --run <id> [--only 01,05]`, then `bin/run.sh all --run <id>` (or `layout --force`, `render --force`, `qa`, `deliver`).
+
+## Direct YouTube Shorts upload (optional)
+1. **Google Cloud OAuth setup (one-time):**
+   - In Google Cloud Console, enable **YouTube Data API v3**.
+   - On **OAuth consent screen** (External), add your Google account email under **Audience → Test users** (required while the app is in Testing mode).
+   - Under **Clients**, create an OAuth Client ID of type **Desktop app** and download the `client_secret_*.json`.
+2. **Connect in the GUI (recommended) or CLI:**
+   - Start the GUI with `bin/gui.sh`, expand **5. YouTube Shorts Direct Upload**, load/paste your `client_secret_*.json`, click **Save OAuth Credentials**, then click **Connect YouTube Account**. The topbar pill shows live channel connection status.
+   - Or save the file to `state/youtube_client_secret.json` and run `venv/bin/python bin/run_daily.py yt_auth` (check anytime with `yt_status`).
+3. **Upload clips:**
+   - Upload an existing run: `bin/run.sh upload --run <run_id>` (preview first with `--upload-dry-run`, or filter with `--only 01,02`).
+   - Auto-upload on `bin/run.sh all`: set `"youtube": {"enabled": true}` in `config.json` (or toggle it in the GUI and click **Save Defaults to config.json**), or pass `--upload` / `--no-upload` per run.
+   - **Notes:** Unverified Google Cloud OAuth apps upload as `private` drafts in YouTube Studio until verified by Google. Default YouTube Data API quota is 10,000 units/day (~6 uploads/day at 1,600 units each).

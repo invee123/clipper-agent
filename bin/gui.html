@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Clipper Agent — Local Runner GUI</title>
+  <title>Clipper Agent</title>
   <style>
     :root {
       --bg: #0f1117;
@@ -37,7 +37,7 @@
     }
 
     .page {
-      max-width: 1380px;
+      max-width: 1320px;
       margin: 0 auto;
       padding: 18px 20px 36px;
     }
@@ -49,11 +49,11 @@
       align-items: center;
       justify-content: space-between;
       gap: 14px;
-      padding: 14px 18px;
+      padding: 13px 18px;
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 12px;
-      margin-bottom: 18px;
+      margin-bottom: 16px;
     }
 
     .brand {
@@ -87,11 +87,11 @@
       font-size: 11.5px;
     }
 
-    .config-pill {
+    .pill {
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      padding: 3px 9px;
+      padding: 2px 9px;
       border-radius: 999px;
       background: var(--card-elev);
       border: 1px solid var(--border);
@@ -100,10 +100,28 @@
       font-family: var(--mono);
     }
 
-    .config-pill.err {
+    .pill.ok {
+      border-color: rgba(34, 197, 94, 0.45);
+      color: #86efac;
+      background: var(--success-soft);
+    }
+
+    .pill.err {
       border-color: var(--danger);
       color: #fca5a5;
       background: var(--danger-soft);
+    }
+
+    .pill.accent {
+      border-color: rgba(79, 140, 255, 0.45);
+      color: #93c5fd;
+      background: var(--accent-soft);
+    }
+
+    .pill.warn {
+      border-color: rgba(245, 158, 11, 0.45);
+      color: #fde68a;
+      background: var(--warning-soft);
     }
 
     .header-actions {
@@ -141,6 +159,9 @@
       background: var(--accent);
       border-color: var(--accent);
       color: #ffffff;
+      font-weight: 600;
+      padding: 9px 16px;
+      font-size: 13.5px;
     }
 
     button.primary:hover:not(:disabled) {
@@ -167,18 +188,14 @@
     /* Layout grid */
     .grid {
       display: grid;
-      grid-template-columns: minmax(480px, 1.15fr) minmax(380px, 0.85fr);
+      grid-template-columns: minmax(460px, 1.1fr) minmax(380px, 0.9fr);
       gap: 18px;
       align-items: start;
     }
 
     @media (max-width: 1024px) {
-      .grid {
-        grid-template-columns: 1fr;
-      }
-      .right-col {
-        position: static !important;
-      }
+      .grid { grid-template-columns: 1fr; }
+      .right-col { position: static !important; }
     }
 
     .col {
@@ -197,13 +214,7 @@
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 12px;
-      padding: 15px 16px;
-      transition: border-color 0.15s ease, box-shadow 0.15s ease;
-    }
-
-    .card.highlight {
-      border-color: var(--accent);
-      box-shadow: 0 0 0 1px var(--accent-soft);
+      padding: 16px;
     }
 
     .card-header {
@@ -215,12 +226,50 @@
     }
 
     .card-title {
-      font-size: 13px;
+      font-size: 12.5px;
       font-weight: 650;
       text-transform: uppercase;
       letter-spacing: 0.05em;
       color: #c7d0e0;
       margin: 0;
+    }
+
+    /* Route Tabs */
+    .route-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      background: var(--bg);
+      border: 1px solid var(--border-strong);
+      border-radius: 10px;
+      padding: 4px;
+      gap: 4px;
+      margin-bottom: 16px;
+    }
+
+    .route-tab {
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      padding: 9px 12px;
+      border-radius: 7px;
+      font-size: 13px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+    }
+
+    .route-tab:hover:not(.active) {
+      background: rgba(255, 255, 255, 0.03);
+      border-color: transparent;
+      color: var(--text);
+    }
+
+    .route-tab.active {
+      background: var(--accent-soft);
+      border-color: rgba(79, 140, 255, 0.5);
+      color: #bcd4ff;
     }
 
     /* Form fields */
@@ -291,33 +340,42 @@
     }
 
     .field.is-custom input:not([type="checkbox"]):not([type="radio"]),
-    .field.is-custom select {
+    .field.is-custom select,
+    .field.is-custom textarea {
       border-color: rgba(79, 140, 255, 0.55);
     }
 
     input[type="text"],
     input[type="number"],
+    textarea,
     select {
       width: 100%;
       background: var(--bg);
       color: var(--text);
       border: 1px solid var(--border-strong);
       border-radius: 8px;
-      padding: 7px 10px;
+      padding: 8px 10px;
       font-size: 13px;
       font-family: inherit;
       outline: none;
       transition: border-color 0.12s ease;
     }
 
+    textarea {
+      resize: vertical;
+      min-height: 74px;
+    }
+
     input[type="text"]:focus,
     input[type="number"]:focus,
+    textarea:focus,
     select:focus {
       border-color: var(--accent);
     }
 
     input:disabled,
-    select:disabled {
+    select:disabled,
+    textarea:disabled {
       opacity: 0.5;
       cursor: not-allowed;
     }
@@ -349,6 +407,14 @@
       flex: 1;
     }
 
+    .cta-row {
+      margin-top: 14px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
     /* Checkboxes / Toggles */
     .toggles {
       display: flex;
@@ -369,8 +435,8 @@
       border-radius: 8px;
       border: 1px solid var(--border);
       background: var(--bg);
-      min-width: 160px;
-      flex: 1 1 170px;
+      min-width: 155px;
+      flex: 1 1 165px;
     }
 
     .toggle-row.is-custom {
@@ -424,7 +490,7 @@
       color: #fff;
     }
 
-    /* Segmented control for clip count */
+    /* Segmented control */
     .segmented {
       display: grid;
       grid-template-columns: repeat(3, 1fr);
@@ -446,13 +512,7 @@
       user-select: none;
     }
 
-    .segmented input {
-      display: none;
-    }
-
-    .segmented input:checked + span {
-      color: #fff;
-    }
+    .segmented input { display: none; }
 
     .segmented label:has(input:checked) {
       background: var(--accent-soft);
@@ -460,9 +520,7 @@
       border: 1px solid rgba(79, 140, 255, 0.45);
     }
 
-    .hidden {
-      display: none !important;
-    }
+    .hidden { display: none !important; }
 
     .req-badge {
       font-size: 10.5px;
@@ -474,13 +532,158 @@
       border-radius: 4px;
     }
 
-    .implied-note {
-      font-size: 11px;
-      color: #93c5fd;
-      font-weight: 550;
+    /* Resolve / Find & Confirm panel */
+    .resolve-panel {
+      margin-top: 14px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
     }
 
-    /* Right column: Command preview */
+    .match-card {
+      display: grid;
+      grid-template-columns: 160px 1fr;
+      gap: 12px;
+      padding: 10px;
+      border-radius: 10px;
+      background: var(--bg);
+      border: 1px solid rgba(79, 140, 255, 0.55);
+      align-items: start;
+    }
+
+    @media (max-width: 580px) {
+      .match-card { grid-template-columns: 1fr; }
+    }
+
+    .match-thumb {
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      object-fit: cover;
+      border-radius: 7px;
+      background: #0a0c10;
+      display: block;
+    }
+
+    .match-info {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      min-width: 0;
+    }
+
+    .match-title {
+      font-size: 13.5px;
+      font-weight: 650;
+      color: #dbe6ff;
+      text-decoration: none;
+      line-height: 1.3;
+    }
+
+    .match-title:hover {
+      text-decoration: underline;
+      color: #fff;
+    }
+
+    .match-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+
+    .alt-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .alt-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 7px 10px;
+      border-radius: 8px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      text-align: left;
+      width: 100%;
+      color: var(--text);
+    }
+
+    .alt-item:hover {
+      border-color: var(--accent);
+      background: #141924;
+    }
+
+    .alt-title {
+      font-size: 12.5px;
+      font-weight: 550;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .alt-sub {
+      font-size: 11px;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    /* Collapsible Drawers */
+    details.drawer summary {
+      cursor: pointer;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      user-select: none;
+    }
+
+    details.drawer summary::-webkit-details-marker {
+      display: none;
+    }
+
+    details.drawer[open] summary {
+      margin-bottom: 14px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .drawer-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      font-weight: 650;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: #c7d0e0;
+    }
+
+    .sub-section {
+      margin-top: 14px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+    }
+
+    .sub-heading {
+      font-size: 11.5px;
+      font-weight: 650;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      margin: 0 0 10px 0;
+    }
+
+    /* Command Preview & Console */
     .cmd-box {
       background: var(--bg);
       border: 1px solid var(--border-strong);
@@ -503,6 +706,12 @@
       border: 1px solid transparent;
     }
 
+    .banner.info {
+      background: var(--accent-soft);
+      border-color: rgba(79, 140, 255, 0.35);
+      color: #cfe0ff;
+    }
+
     .banner.warn {
       background: var(--warning-soft);
       border-color: rgba(245, 158, 11, 0.4);
@@ -522,7 +731,6 @@
       align-items: center;
     }
 
-    /* Output console */
     .console-meta {
       display: flex;
       align-items: center;
@@ -605,7 +813,6 @@
       word-break: break-word;
     }
 
-    /* Result summary card */
     .result-card {
       margin-top: 10px;
       padding: 10px 12px;
@@ -615,13 +822,8 @@
       font-size: 12px;
     }
 
-    .result-card.ok {
-      border-color: rgba(34, 197, 94, 0.45);
-    }
-
-    .result-card.fail {
-      border-color: rgba(239, 68, 68, 0.45);
-    }
+    .result-card.ok { border-color: rgba(34, 197, 94, 0.45); }
+    .result-card.fail { border-color: rgba(239, 68, 68, 0.45); }
 
     .result-title {
       font-weight: 650;
@@ -650,26 +852,135 @@
       word-break: break-all;
     }
 
-    /* Collapsible defaults card */
-    details.defaults-details summary {
+    /* YouTube Shorts status & setup */
+    .yt-pill-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 2px 10px;
+      border-radius: 999px;
+      background: var(--card-elev);
+      border: 1px solid var(--border-strong);
+      font-size: 11.5px;
+      color: var(--muted);
       cursor: pointer;
-      list-style: none;
+    }
+
+    .yt-pill-btn .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--muted);
+      flex-shrink: 0;
+    }
+
+    .yt-pill-btn.ok {
+      border-color: rgba(34, 197, 94, 0.45);
+      color: #86efac;
+      background: var(--success-soft);
+    }
+
+    .yt-pill-btn.ok .dot {
+      background: var(--success);
+      box-shadow: 0 0 6px rgba(34, 197, 94, 0.7);
+    }
+
+    .yt-pill-btn.warn {
+      border-color: rgba(245, 158, 11, 0.45);
+      color: #fde68a;
+      background: var(--warning-soft);
+    }
+
+    .yt-pill-btn.warn .dot {
+      background: var(--warning);
+    }
+
+    .yt-conn-box {
+      background: var(--bg);
+      border: 1px solid var(--border-strong);
+      border-radius: 10px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .yt-conn-top {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      font-size: 13px;
-      font-weight: 650;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-      color: #c7d0e0;
+      gap: 10px;
+      flex-wrap: wrap;
     }
 
-    details.defaults-details summary::-webkit-details-marker {
+    .yt-channel-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .yt-avatar {
+      width: 32px;
+      height: 32px;
+      border-radius: 50%;
+      object-fit: cover;
+      border: 1px solid var(--border-strong);
+      background: var(--card-elev);
+    }
+
+    .yt-wizard {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      margin-bottom: 12px;
+    }
+
+    .yt-wizard summary {
+      cursor: pointer;
+      font-size: 12.5px;
+      font-weight: 650;
+      color: #c7d0e0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      list-style: none;
+    }
+
+    .yt-wizard summary::-webkit-details-marker {
       display: none;
     }
 
-    details.defaults-details[open] summary {
+    .yt-wizard[open] summary {
       margin-bottom: 10px;
+    }
+
+    .yt-steps {
+      margin: 0 0 10px 0;
+      padding-left: 18px;
+      font-size: 12px;
+      color: #cbd5e1;
+      line-height: 1.5;
+    }
+
+    .yt-steps li {
+      margin-bottom: 4px;
+    }
+
+    .yt-links {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .yt-links a {
+      color: #93c5fd;
+      text-decoration: none;
+    }
+
+    .yt-links a:hover {
+      text-decoration: underline;
     }
   </style>
 </head>
@@ -679,340 +990,604 @@
       <div class="brand">
         <div class="brand-row">
           <h1>Clipper Agent</h1>
-          <span class="config-pill" id="loadedConfigPill">config.json</span>
+          <span class="pill" id="loadedConfigPill">config.json</span>
+          <button type="button" class="yt-pill-btn" id="ytHeaderPill" title="Open YouTube Shorts OAuth &amp; status">
+            <span class="dot"></span>
+            <span id="ytHeaderText">YouTube: checking...</span>
+          </button>
         </div>
-        <div class="subtitle">Local runner GUI for <code>bin/run_daily.py</code> — all CLI flags &amp; live defaults</div>
+        <div class="subtitle">Local clipping studio for <code>bin/run_daily.py</code></div>
       </div>
       <div class="header-actions">
         <button type="button" id="btnQuickCheck" title="Run environment check (bin/run_daily.py check)">Check Env</button>
         <button type="button" id="btnQuickStatus" title="Print current run state (bin/run_daily.py status)">Status</button>
-        <button type="button" id="btnReset">Reset to Defaults</button>
+        <button type="button" id="btnReset">Reset</button>
       </div>
     </header>
 
     <div id="configErrorBanner" class="banner error hidden"></div>
 
     <div class="grid">
-      <!-- LEFT COLUMN: ALL CLI PROPERTIES -->
+      <!-- LEFT COLUMN -->
       <div class="col">
-        <!-- 1. Command & Run Control -->
+        <!-- PRIMARY 2-ROUTE CARD -->
         <section class="card">
-          <div class="card-header">
-            <h2 class="card-title">1. Command &amp; Run Control</h2>
+          <div class="route-tabs" role="tablist">
+            <button type="button" class="route-tab active" id="tabUrl" data-route="url">From URL</button>
+            <button type="button" class="route-tab" id="tabDescribe" data-route="describe">Describe (AI)</button>
           </div>
-          <div class="fields">
-            <div class="field" id="wrap-cmd">
-              <div class="field-head">
-                <label class="field-label" for="f-cmd">Command <span class="flag-tag">cmd</span></label>
-                <span class="custom-pill">Custom</span>
+
+          <!-- ROUTE 1: FROM URL -->
+          <div id="panelUrl">
+            <div class="fields">
+              <div class="field span-2">
+                <div class="field-head">
+                  <label class="field-label" for="r1-vod">YouTube URL or Video ID</label>
+                </div>
+                <input type="text" id="r1-vod" class="mono-input" placeholder="https://www.youtube.com/watch?v=... or 11-char video ID" />
+                <div class="default-note">Creator avatar/facecam layout and topic/hashtags are auto-detected from the video.</div>
               </div>
-              <select id="f-cmd">
-                <optgroup label="Primary">
-                  <option value="all">all — run every stage (resumes unfinished)</option>
-                  <option value="check">check — environment &amp; LLM check</option>
-                  <option value="status">status — print current run JSON</option>
-                </optgroup>
-                <optgroup label="Pipeline Stages">
-                  <option value="find_vod">find_vod — pick creator &amp; VOD</option>
-                  <option value="fetch">fetch — transcript, chat &amp; audio energy</option>
-                  <option value="pick">pick — rank &amp; trim moments + titles</option>
-                  <option value="download">download — download needed sections</option>
-                  <option value="layout">layout — detect facecam &amp; crop boxes</option>
-                  <option value="render">render — cut, captions, audio, encode</option>
-                  <option value="qa">qa — vision &amp; spec QA checks</option>
-                  <option value="deliver">deliver — export clips &amp; descriptions</option>
-                </optgroup>
-                <optgroup label="Maintenance &amp; Testing">
-                  <option value="retitle">retitle — redo titles/hooks/descriptions</option>
-                  <option value="retrim">retrim — redo cuts &amp; titles</option>
-                  <option value="render_example">render_example — render clips JSON file</option>
-                </optgroup>
-              </select>
-              <div class="default-note">Default: <code>all</code></div>
+
+              <div class="field">
+                <div class="field-head">
+                  <label class="field-label" for="r1-clips">Number of Clips</label>
+                </div>
+                <input type="number" id="r1-clips" min="1" step="1" value="6" />
+                <div class="default-note">Default: <code>6</code> clips</div>
+              </div>
+
+              <div class="field">
+                <div class="field-head">
+                  <label class="field-label" for="r1-layout">Layout</label>
+                </div>
+                <select id="r1-layout">
+                  <option value="">auto (config default)</option>
+                  <option value="auto">auto — split/avatar/face/smart</option>
+                  <option value="smart">smart — motion + face crop</option>
+                  <option value="face">face — YuNet face crop</option>
+                  <option value="blur">blur — 16:9 over blurred copy</option>
+                  <option value="crop">crop — plain centre crop</option>
+                </select>
+                <div class="default-note" id="r1-layout-note">Default: <code>auto</code></div>
+              </div>
             </div>
 
-            <div class="field" id="wrap-run">
-              <div class="field-head">
-                <label class="field-label" for="f-run">Run ID <span class="flag-tag">--run</span></label>
-                <span class="custom-pill">Custom</span>
+            <div class="cta-row">
+              <button type="button" class="primary" id="btnStartUrl">Start Clipping</button>
+            </div>
+          </div>
+
+          <!-- ROUTE 2: DESCRIBE (AI) -->
+          <div id="panelDescribe" class="hidden">
+            <div class="fields">
+              <div class="field span-2">
+                <div class="field-head">
+                  <label class="field-label" for="r2-prompt">What do you want clipped?</label>
+                </div>
+                <textarea id="r2-prompt" placeholder="e.g. mr beast lamborghini video  or  the burnt peanut gta 6 stream"></textarea>
+                <div class="default-note">Your local model searches YouTube and lets you confirm the exact match before clipping.</div>
               </div>
-              <input type="text" id="f-run" class="mono-input" list="runs-list" placeholder="e.g. 2026-12-01 or 2026-12-01-manual" />
-              <datalist id="runs-list"></datalist>
-              <div class="default-note">Default: <code>auto (resume today's unfinished run)</code></div>
+
+              <div class="field">
+                <div class="field-head">
+                  <label class="field-label" for="r2-clips">Number of Clips</label>
+                </div>
+                <input type="number" id="r2-clips" min="1" step="1" value="6" />
+                <div class="default-note">Default: <code>6</code> (or mention count in prompt)</div>
+              </div>
+
+              <div class="field">
+                <div class="field-head">
+                  <label class="field-label" for="r2-layout">Layout</label>
+                </div>
+                <select id="r2-layout">
+                  <option value="">auto (config default)</option>
+                  <option value="auto">auto — split/avatar/face/smart</option>
+                  <option value="smart">smart — motion + face crop</option>
+                  <option value="face">face — YuNet face crop</option>
+                  <option value="blur">blur — 16:9 over blurred copy</option>
+                  <option value="crop">crop — plain centre crop</option>
+                </select>
+                <div class="default-note" id="r2-layout-note">Default: <code>auto</code></div>
+              </div>
             </div>
 
-            <div class="toggles">
-              <div class="toggle-row" id="wrap-new">
-                <div class="toggle-top">
-                  <label class="toggle-label"><input type="checkbox" id="f-new" /> New Run <span class="flag-tag">--new</span></label>
-                  <span class="custom-pill">Custom</span>
-                </div>
-                <div class="default-note">Default: <code>off</code> — start fresh same-day ID</div>
+            <div class="cta-row">
+              <button type="button" class="primary" id="btnFindVideo">Find Video</button>
+              <span class="default-note hidden" id="resolveBusyText">Searching YouTube &amp; asking local model...</span>
+            </div>
+
+            <div id="resolveError" class="banner error hidden" style="margin-top: 12px; margin-bottom: 0;"></div>
+
+            <!-- FIND & CONFIRM RESULTS -->
+            <div id="resolveResults" class="resolve-panel hidden">
+              <div id="resolveInfoBanner" class="banner info" style="margin-bottom: 0;"></div>
+
+              <div id="selectedMatchBox"></div>
+
+              <div id="alternatesWrap" class="hidden">
+                <div class="default-note" style="margin-bottom: 6px; font-weight: 600;">Other matches (click to switch):</div>
+                <div id="alternatesList" class="alt-list"></div>
               </div>
 
-              <div class="toggle-row" id="wrap-manual">
-                <div class="toggle-top">
-                  <label class="toggle-label"><input type="checkbox" id="f-manual" /> Manual <span class="flag-tag">--manual</span></label>
-                  <span class="custom-pill">Custom</span>
-                </div>
-                <div class="default-note">Default: <code>off</code> <span id="manualImpliedNote" class="implied-note hidden">· Implied automatically</span></div>
-              </div>
+              <div id="resolveSummaryChips" class="chips"></div>
 
-              <div class="toggle-row" id="wrap-force">
-                <div class="toggle-top">
-                  <label class="toggle-label"><input type="checkbox" id="f-force" /> Force <span class="flag-tag">--force</span></label>
-                  <span class="custom-pill">Custom</span>
-                </div>
-                <div class="default-note">Default: <code>off</code> — redo stage &amp; later stages</div>
+              <div class="cta-row" style="margin-top: 4px;">
+                <button type="button" class="primary" id="btnConfirmStart">Confirm &amp; Start Clipping</button>
               </div>
             </div>
           </div>
         </section>
 
-        <!-- 2. Source & Subject -->
+        <!-- YOUTUBE UPLOAD DRAWER -->
         <section class="card">
-          <div class="card-header">
-            <h2 class="card-title">2. Source &amp; Subject</h2>
-          </div>
-          <div class="fields">
-            <div class="field" id="wrap-creator">
-              <div class="field-head">
-                <label class="field-label" for="f-creator">Creator <span class="flag-tag">--creator</span></label>
-                <span class="custom-pill">Custom</span>
-              </div>
-              <select id="f-creator">
-                <option value="">Auto-alternate</option>
-              </select>
-              <div class="default-note" id="def-creator">Default: <code>auto-alternate</code></div>
-            </div>
+          <details class="drawer" id="youtubeDrawer">
+            <summary>
+              <span class="drawer-title">YouTube Upload <span class="pill" id="ytStatusPill">Checking...</span></span>
+              <span class="default-note">toggle</span>
+            </summary>
 
-            <div class="field" id="wrap-streamer">
-              <div class="field-head">
-                <label class="field-label" for="f-streamer">Custom Streamer <span class="flag-tag">--streamer</span></label>
-                <span class="custom-pill">Custom</span>
-              </div>
-              <input type="text" id="f-streamer" list="streamers-list" placeholder="key, name, @handle, or channel URL" />
-              <datalist id="streamers-list"></datalist>
-              <div class="default-note">Default: <code>none (uses creator rotation)</code></div>
-            </div>
+            <div class="fields">
+              <div class="toggles">
+                <div class="toggle-row" id="wrap-upload">
+                  <div class="toggle-top">
+                    <label class="toggle-label"><input type="checkbox" id="f-upload" /> Upload <span class="flag-tag">--upload</span></label>
+                    <span class="custom-pill">Custom</span>
+                  </div>
+                  <div class="default-note">Force upload during <code>all</code></div>
+                </div>
 
-            <div class="field span-2" id="wrap-vod">
-              <div class="field-head">
-                <label class="field-label" for="f-vod">VOD Video ID / URL <span class="flag-tag">--vod</span></label>
-                <span class="custom-pill">Custom</span>
-              </div>
-              <input type="text" id="f-vod" class="mono-input" placeholder="YouTube video ID or full URL" />
-              <div class="default-note">Default: <code>none (auto-search)</code></div>
-            </div>
+                <div class="toggle-row" id="wrap-no-upload">
+                  <div class="toggle-top">
+                    <label class="toggle-label"><input type="checkbox" id="f-no-upload" /> Skip Upload <span class="flag-tag">--no-upload</span></label>
+                    <span class="custom-pill">Custom</span>
+                  </div>
+                  <div class="default-note">Skip YouTube upload during <code>all</code></div>
+                </div>
 
-            <div class="field" id="wrap-topic">
-              <div class="field-head">
-                <label class="field-label" for="f-topic">Topic <span class="flag-tag">--topic</span></label>
-                <span class="custom-pill">Custom</span>
+                <div class="toggle-row" id="wrap-upload-dry-run">
+                  <div class="toggle-top">
+                    <label class="toggle-label"><input type="checkbox" id="f-upload-dry-run" /> Dry Run <span class="flag-tag">--upload-dry-run</span></label>
+                    <span class="custom-pill">Custom</span>
+                  </div>
+                  <div class="default-note">Preview upload metadata only</div>
+                </div>
               </div>
-              <input type="text" id="f-topic" placeholder="Subject name, preset key, or 'any'" />
-              <div class="chips" id="topicChips"></div>
-              <div class="default-note" id="def-topic">Default: <code>none (inferred from video)</code></div>
-            </div>
 
-            <div class="field" id="wrap-keywords">
-              <div class="field-head">
-                <label class="field-label" for="f-keywords">Keywords <span class="flag-tag">--keywords</span></label>
-                <span class="custom-pill">Custom</span>
-              </div>
-              <input type="text" id="f-keywords" placeholder="Comma-separated title keywords" />
-              <div class="default-note">Default: <code>derived from --topic</code></div>
-            </div>
-          </div>
-        </section>
-
-        <!-- 3. Clips, Layout & Filters -->
-        <section class="card">
-          <div class="card-header">
-            <h2 class="card-title">3. Clips, Layout &amp; Filters</h2>
-          </div>
-          <div class="fields">
-            <div class="field span-2" id="wrap-clip-mode">
-              <div class="field-head">
-                <label class="field-label">Clip Count Mode <span class="flag-tag">--clips / --clips-per-hour</span></label>
-                <span class="custom-pill">Custom</span>
-              </div>
-              <div class="segmented" id="clipModeSeg">
-                <label><input type="radio" name="clip_mode" value="default" checked /><span>Config default</span></label>
-                <label><input type="radio" name="clip_mode" value="fixed" /><span>Fixed (--clips)</span></label>
-                <label><input type="radio" name="clip_mode" value="per_hour" /><span>Per hour (--clips-per-hour)</span></label>
-              </div>
-              <div class="default-note" id="def-clips">Default: <code>loading...</code></div>
-            </div>
-
-            <div class="field hidden" id="wrap-clips">
-              <div class="field-head">
-                <label class="field-label" for="f-clips">Fixed Clip Count <span class="flag-tag">--clips</span></label>
-                <span class="custom-pill">Custom</span>
-              </div>
-              <input type="number" id="f-clips" min="1" step="1" placeholder="6" />
-              <div class="default-note" id="def-clips-fixed">Overrides per-hour mode</div>
-            </div>
-
-            <div class="field hidden" id="wrap-clips-per-hour">
-              <div class="field-head">
-                <label class="field-label" for="f-clips-per-hour">Clips Per Hour <span class="flag-tag">--clips-per-hour</span></label>
-                <span class="custom-pill">Custom</span>
-              </div>
-              <input type="number" id="f-clips-per-hour" min="1" step="1" placeholder="2 (CLI flag default)" />
-              <div class="default-note" id="def-clips-per-hour">Blank = CLI bare flag (const <code>2</code>); config default = <code>1</code></div>
-            </div>
-
-            <div class="field" id="wrap-layout">
-              <div class="field-head">
-                <label class="field-label" for="f-layout">Vertical Layout <span class="flag-tag">--layout</span></label>
-                <span class="custom-pill">Custom</span>
-              </div>
-              <select id="f-layout">
-                <option value="">Config default</option>
-                <option value="auto">auto — split/avatar/face/non-stream</option>
-                <option value="smart">smart — motion + face tracking crop</option>
-                <option value="face">face — YuNet face-tracking crop</option>
-                <option value="blur">blur — 16:9 over blurred copy</option>
-                <option value="crop">crop — plain centre crop</option>
-              </select>
-              <div class="default-note" id="def-layout">Default: <code>auto</code></div>
-            </div>
-
-            <div class="field" id="wrap-max-age-days">
-              <div class="field-head">
-                <label class="field-label" for="f-max-age-days">Max VOD Age (days) <span class="flag-tag">--max-age-days</span></label>
-                <span class="custom-pill">Custom</span>
-              </div>
-              <input type="number" id="f-max-age-days" min="0" step="1" placeholder="No limit" />
-              <div class="default-note" id="def-max-age">Default: <code>none (no age limit)</code></div>
-            </div>
-
-            <div class="field" id="wrap-min-minutes">
-              <div class="field-head">
-                <label class="field-label" for="f-min-minutes">Min VOD Minutes <span class="flag-tag">--min-minutes</span></label>
-                <span class="custom-pill">Custom</span>
-              </div>
-              <input type="number" id="f-min-minutes" min="0" step="any" placeholder="60" />
-              <div class="default-note" id="def-min-minutes">Default: <code>60 min (min_vod_s: 3600s)</code></div>
-            </div>
-
-            <div class="toggle-row" id="wrap-any-length" style="align-self: stretch; justify-content: center;">
-              <div class="toggle-top">
-                <label class="toggle-label"><input type="checkbox" id="f-any-length" /> Any Length <span class="flag-tag">--any-length</span></label>
-                <span class="custom-pill">Custom</span>
-              </div>
-              <div class="default-note">Default: <code>off</code> — ignores <code>min_vod_s</code> when searching</div>
-            </div>
-          </div>
-        </section>
-
-        <!-- 4. Stage & Example Options -->
-        <section class="card" id="stageCard">
-          <div class="card-header">
-            <h2 class="card-title">4. Stage &amp; Example Options</h2>
-            <span class="default-note" id="stageCardHint">For <code>render_example</code>, <code>retitle</code>, or <code>retrim</code></span>
-          </div>
-          <div class="fields">
-            <div class="field span-2" id="wrap-file">
-              <div class="field-head">
-                <label class="field-label" for="f-file">
-                  Clips JSON File <span class="flag-tag">file</span>
-                  <span id="fileReqBadge" class="req-badge hidden">Required for render_example</span>
-                </label>
-                <span class="custom-pill">Custom</span>
-              </div>
-              <input type="text" id="f-file" class="mono-input" placeholder="e.g. examples/clips_offline.json" />
-              <div class="chips" id="exampleChips"></div>
-              <div class="default-note">Default: <code>none (positional argument for render_example)</code></div>
-            </div>
-
-            <div class="field" id="wrap-sections">
-              <div class="field-head">
-                <label class="field-label" for="f-sections">Sections Dir <span class="flag-tag">--sections</span></label>
-                <span class="custom-pill">Custom</span>
-              </div>
-              <input type="text" id="f-sections" class="mono-input" placeholder="Folder with section .mkv files" />
-              <div class="default-note">Default: <code>&lt;file dir&gt;/sections</code></div>
-            </div>
-
-            <div class="field" id="wrap-only">
-              <div class="field-head">
-                <label class="field-label" for="f-only">Only Clips <span class="flag-tag">--only</span></label>
-                <span class="custom-pill">Custom</span>
-              </div>
-              <input type="text" id="f-only" class="mono-input" placeholder="e.g. 01,05" />
-              <div class="default-note">Default: <code>all clips</code> (for retitle/retrim/render_example)</div>
-            </div>
-          </div>
-        </section>
-
-        <!-- 5. Testing, Paths & Execution -->
-        <section class="card">
-          <div class="card-header">
-            <h2 class="card-title">5. Testing, Paths &amp; Execution</h2>
-          </div>
-          <div class="fields">
-            <div class="field span-2" id="wrap-output-root">
-              <div class="field-head">
-                <label class="field-label" for="f-output-root">Output Root <span class="flag-tag">--output-root</span></label>
-                <span class="custom-pill">Custom</span>
-              </div>
-              <input type="text" id="f-output-root" class="mono-input" placeholder="~/Documents/Clips" />
-              <div class="default-note" id="def-output-root">Default: <code>~/Documents/Clips</code></div>
-            </div>
-
-            <div class="field span-2" id="wrap-config">
-              <div class="field-head">
-                <label class="field-label" for="f-config">Config File <span class="flag-tag">--config</span></label>
-                <span class="custom-pill">Custom</span>
-              </div>
-              <div class="input-row">
-                <input type="text" id="f-config" class="mono-input" placeholder="config.json" />
-                <button type="button" id="btnReloadConfig">Reload Defaults</button>
-              </div>
-              <div class="default-note" id="def-config">Default: <code>config.json</code></div>
-            </div>
-
-            <div class="toggles">
-              <div class="toggle-row" id="wrap-mock-llm">
-                <div class="toggle-top">
-                  <label class="toggle-label"><input type="checkbox" id="f-mock-llm" /> Mock LLM <span class="flag-tag">--mock-llm</span></label>
+              <div class="field" id="wrap-privacy">
+                <div class="field-head">
+                  <label class="field-label" for="f-privacy">Privacy <span class="flag-tag">--privacy</span></label>
                   <span class="custom-pill">Custom</span>
                 </div>
-                <div class="default-note">Default: <code>off</code> — stub model replies for testing</div>
+                <select id="f-privacy">
+                  <option value="">Config default</option>
+                  <option value="private">private</option>
+                  <option value="unlisted">unlisted</option>
+                  <option value="public">public</option>
+                </select>
+                <div class="default-note" id="def-privacy">Default: <code>private</code></div>
               </div>
 
-              <div class="toggle-row" id="wrap-wrapper">
-                <div class="toggle-top">
-                  <label class="toggle-label"><input type="checkbox" id="f-wrapper" checked /> Use <code>bin/run.sh</code> wrapper</label>
+              <div class="field" id="wrap-schedule-hours">
+                <div class="field-head">
+                  <label class="field-label" for="f-schedule-hours">Schedule Spacing (hrs) <span class="flag-tag">--schedule-hours</span></label>
                   <span class="custom-pill">Custom</span>
                 </div>
-                <div class="default-note">Default: <code>on</code> — runs with <code>caffeinate -i -s</code> &amp; daily log</div>
+                <input type="number" id="f-schedule-hours" min="0" step="any" placeholder="Config default (0 = immediate)" />
+                <div class="default-note" id="def-schedule-hours">Default: <code>config</code></div>
               </div>
             </div>
-          </div>
+
+            <div class="sub-section">
+              <h3 class="sub-heading">Channel OAuth Connection</h3>
+
+              <div class="yt-conn-box">
+                <div class="yt-conn-top">
+                  <div class="yt-channel-row hidden" id="ytChannelRow">
+                    <img class="yt-avatar hidden" id="ytAvatar" alt="Channel avatar" />
+                    <div>
+                      <div style="font-weight: 650; font-size: 13px;" id="ytChannelName"></div>
+                      <div class="default-note" style="font-family: var(--mono);" id="ytChannelMeta"></div>
+                    </div>
+                  </div>
+                  <div id="ytConnInfo" class="default-note">Loading YouTube status...</div>
+                  <div class="cta-row" style="margin: 0;">
+                    <button type="button" class="primary small" id="btnYtConnect">Connect Channel (OAuth)</button>
+                    <button type="button" class="small" id="btnYtRefresh">Verify Status</button>
+                    <button type="button" class="small danger hidden" id="btnYtDisconnect">Disconnect</button>
+                  </div>
+                </div>
+                <div class="default-note hidden" id="ytCredMeta"></div>
+                <div id="ytMsgBanner" class="banner hidden" style="margin: 0;"></div>
+                <div id="ytWarnBanner" class="banner warn hidden" style="margin: 0;"></div>
+                <div id="ytAuthFallback" class="banner info hidden" style="margin: 0;"></div>
+              </div>
+
+              <details class="yt-wizard" id="ytSetupDetails" open>
+                <summary>
+                  <span>OAuth Setup Wizard (Google Cloud Desktop App)</span>
+                  <span class="default-note">expand / collapse</span>
+                </summary>
+                <ol class="yt-steps">
+                  <li>Open <strong>Google Cloud Console</strong>, create or select a project, and enable <strong>YouTube Data API v3</strong>.</li>
+                  <li>Under <strong>OAuth consent screen</strong> (External), add your Google email to <strong>Audience → Test users</strong> (required while in Testing mode).</li>
+                  <li>Under <strong>Clients</strong>, create an OAuth Client ID of type <strong>Desktop app</strong> (recommended — works on any localhost port without configuring redirect URIs).</li>
+                  <li>Load or paste <code>client_secret_*.json</code> below (or enter Client ID &amp; Secret) and click <strong>Save Credentials</strong>.</li>
+                  <li>Click <strong>Connect Channel (OAuth)</strong> above and approve YouTube upload access.</li>
+                </ol>
+                <div class="fields">
+                  <div class="field">
+                    <label class="field-label" for="yt-client-id">Google Client ID</label>
+                    <input type="text" id="yt-client-id" class="mono-input" placeholder="...apps.googleusercontent.com" />
+                  </div>
+                  <div class="field">
+                    <label class="field-label" for="yt-client-secret">Client Secret</label>
+                    <input type="text" id="yt-client-secret" class="mono-input" placeholder="GOCSPX-..." />
+                  </div>
+                  <div class="field span-2">
+                    <div class="field-head">
+                      <label class="field-label" for="yt-secrets-json">Or load / paste <code>client_secret.json</code></label>
+                      <input type="file" id="f-yt-file" accept=".json,application/json" style="font-size: 11.5px; width: auto;" />
+                    </div>
+                    <textarea id="yt-secrets-json" class="mono-input" style="min-height: 58px;" placeholder='{"installed":{"client_id":"...","client_secret":"..."}}'></textarea>
+                  </div>
+                  <div class="field span-2">
+                    <div class="cta-row" style="margin: 0;">
+                      <button type="button" class="small" id="btnYtSaveCreds">Save Credentials</button>
+                      <span class="default-note" id="ytCredsSavedNote">Stored with <code>0600</code> permissions outside git.</span>
+                    </div>
+                  </div>
+                  <div class="field span-2">
+                    <div class="default-note">
+                      GUI OAuth Redirect URI (only needed for <em>Web application</em> clients):
+                      <div style="display:flex; gap:8px; margin-top:4px;">
+                        <input type="text" id="ytRedirectUri" class="mono-input" readonly />
+                        <button type="button" class="small" id="btnYtCopyRedirect">Copy URI</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div class="banner info" style="margin: 10px 0 0 0;">
+                  Note: Unverified OAuth apps upload as <strong>private drafts</strong> in YouTube Studio until verified by Google. Default quota is 10,000 units/day (~6 Shorts/day).
+                </div>
+              </details>
+            </div>
+
+            <div class="sub-section">
+              <h3 class="sub-heading">Saved Config Defaults (<code>config.json → youtube</code>)</h3>
+              <div class="fields">
+                <div class="toggle-row" style="grid-column: span 2;">
+                  <div class="toggle-top">
+                    <label class="toggle-label"><input type="checkbox" id="f-yt-cfg-enabled" /> Auto-upload after <code>all</code> runs</label>
+                  </div>
+                  <div class="default-note">Automatically run <code>upload</code> at the end of <code>bin/run.sh all</code></div>
+                </div>
+                <div class="field">
+                  <label class="field-label" for="f-yt-cfg-privacy">Default Privacy</label>
+                  <select id="f-yt-cfg-privacy">
+                    <option value="private">private (recommended draft)</option>
+                    <option value="unlisted">unlisted</option>
+                    <option value="public">public (requires verified OAuth app)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label class="field-label" for="f-yt-cfg-spacing">Default Spacing (hours)</label>
+                  <input type="number" id="f-yt-cfg-spacing" min="0" step="any" placeholder="0" />
+                </div>
+                <div class="field">
+                  <label class="field-label" for="f-yt-cfg-category">Category</label>
+                  <select id="f-yt-cfg-category">
+                    <option value="20">20 — Gaming</option>
+                    <option value="24">24 — Entertainment</option>
+                    <option value="23">23 — Comedy</option>
+                    <option value="22">22 — People &amp; Blogs</option>
+                    <option value="10">10 — Music</option>
+                    <option value="28">28 — Science &amp; Tech</option>
+                  </select>
+                </div>
+                <div class="field" style="justify-content: flex-end; gap: 6px;">
+                  <label class="toggle-label"><input type="checkbox" id="f-yt-cfg-append-shorts" checked /> Append <code>#shorts</code> tag</label>
+                  <label class="toggle-label"><input type="checkbox" id="f-yt-cfg-credit" /> Include source VOD link</label>
+                  <label class="toggle-label"><input type="checkbox" id="f-yt-cfg-kids" /> Made for kids</label>
+                </div>
+              </div>
+              <div class="cta-row" style="margin-top: 10px;">
+                <button type="button" class="small" id="btnYtSaveSettings">Save Defaults to config.json</button>
+                <button type="button" class="primary small" id="btnUploadRunNow">Upload Selected Run Now</button>
+                <button type="button" class="small" id="btnUploadDryRun">Dry-Run Upload Preview</button>
+                <span class="default-note" id="ytSettingsSavedNote"></span>
+              </div>
+            </div>
+          </details>
+        </section>
+
+        <!-- ADVANCED & RECOVERY DRAWER -->
+        <section class="card">
+          <details class="drawer" id="advancedDrawer">
+            <summary>
+              <span class="drawer-title">Advanced &amp; Recovery Options <span class="pill hidden" id="advCountPill">0 active</span></span>
+              <span class="default-note">toggle</span>
+            </summary>
+
+            <div class="fields">
+              <div class="field" id="wrap-cmd">
+                <div class="field-head">
+                  <label class="field-label" for="f-cmd">Command <span class="flag-tag">cmd</span></label>
+                  <span class="custom-pill">Custom</span>
+                </div>
+                <select id="f-cmd">
+                  <optgroup label="Primary">
+                    <option value="all">all — run every stage (resumes unfinished)</option>
+                    <option value="check">check — environment &amp; LLM check</option>
+                    <option value="status">status — print current run JSON</option>
+                  </optgroup>
+                  <optgroup label="Pipeline Stages">
+                    <option value="find_vod">find_vod — pick creator &amp; VOD</option>
+                    <option value="fetch">fetch — transcript, chat &amp; audio</option>
+                    <option value="pick">pick — rank &amp; trim moments + titles</option>
+                    <option value="download">download — download needed sections</option>
+                    <option value="layout">layout — detect facecam &amp; crop boxes</option>
+                    <option value="render">render — cut, captions, audio, encode</option>
+                    <option value="qa">qa — vision &amp; spec QA checks</option>
+                    <option value="deliver">deliver — export clips &amp; descriptions</option>
+                    <option value="upload">upload — upload clips to YouTube Shorts</option>
+                  </optgroup>
+                  <optgroup label="Maintenance &amp; Testing">
+                    <option value="retitle">retitle — redo titles/hooks/descriptions</option>
+                    <option value="retrim">retrim — redo cuts &amp; titles</option>
+                    <option value="render_example">render_example — render clips JSON file</option>
+                    <option value="yt_auth">yt_auth — CLI YouTube OAuth flow</option>
+                    <option value="yt_status">yt_status — print YouTube auth status</option>
+                  </optgroup>
+                </select>
+                <div class="default-note">Default: <code>all</code></div>
+              </div>
+
+              <div class="field" id="wrap-run">
+                <div class="field-head">
+                  <label class="field-label" for="f-run">Run ID <span class="flag-tag">--run</span></label>
+                  <span class="custom-pill">Custom</span>
+                </div>
+                <input type="text" id="f-run" class="mono-input" list="runs-list" placeholder="e.g. 2026-12-01 or 2026-12-01-manual" />
+                <datalist id="runs-list"></datalist>
+                <div class="default-note">Default: <code>auto (resume unfinished)</code></div>
+              </div>
+
+              <div class="toggles">
+                <div class="toggle-row" id="wrap-new">
+                  <div class="toggle-top">
+                    <label class="toggle-label"><input type="checkbox" id="f-new" /> New Run <span class="flag-tag">--new</span></label>
+                    <span class="custom-pill">Custom</span>
+                  </div>
+                  <div class="default-note">Default: <code>off</code></div>
+                </div>
+
+                <div class="toggle-row" id="wrap-manual">
+                  <div class="toggle-top">
+                    <label class="toggle-label"><input type="checkbox" id="f-manual" /> Manual <span class="flag-tag">--manual</span></label>
+                    <span class="custom-pill">Custom</span>
+                  </div>
+                  <div class="default-note">Default: <code>off</code> (on for custom runs)</div>
+                </div>
+
+                <div class="toggle-row" id="wrap-force">
+                  <div class="toggle-top">
+                    <label class="toggle-label"><input type="checkbox" id="f-force" /> Force <span class="flag-tag">--force</span></label>
+                    <span class="custom-pill">Custom</span>
+                  </div>
+                  <div class="default-note">Default: <code>off</code> — redo stage</div>
+                </div>
+              </div>
+
+              <div class="field" id="wrap-creator">
+                <div class="field-head">
+                  <label class="field-label" for="f-creator">Creator <span class="flag-tag">--creator</span></label>
+                  <span class="custom-pill">Custom</span>
+                </div>
+                <select id="f-creator">
+                  <option value="">None (auto-detect from video)</option>
+                </select>
+                <div class="default-note" id="def-creator">Default: <code>auto-detect from video</code></div>
+              </div>
+
+              <div class="field" id="wrap-streamer">
+                <div class="field-head">
+                  <label class="field-label" for="f-streamer">Streamer <span class="flag-tag">--streamer</span></label>
+                  <span class="custom-pill">Custom</span>
+                </div>
+                <input type="text" id="f-streamer" list="streamers-list" placeholder="key, @handle, or URL" />
+                <datalist id="streamers-list"></datalist>
+                <div class="default-note">Default: <code>none</code></div>
+              </div>
+
+              <div class="field span-2" id="wrap-vod">
+                <div class="field-head">
+                  <label class="field-label" for="f-vod">VOD Override <span class="flag-tag">--vod</span></label>
+                  <span class="custom-pill">Custom</span>
+                </div>
+                <input type="text" id="f-vod" class="mono-input" placeholder="YouTube video ID or URL (overrides Route tab if set)" />
+                <div class="default-note">Default: <code>none</code></div>
+              </div>
+
+              <div class="field" id="wrap-topic">
+                <div class="field-head">
+                  <label class="field-label" for="f-topic">Topic <span class="flag-tag">--topic</span></label>
+                  <span class="custom-pill">Custom</span>
+                </div>
+                <input type="text" id="f-topic" placeholder="Subject, preset key, or 'any'" />
+                <div class="chips" id="topicChips"></div>
+                <div class="default-note" id="def-topic">Default: <code>inferred from video</code></div>
+              </div>
+
+              <div class="field" id="wrap-keywords">
+                <div class="field-head">
+                  <label class="field-label" for="f-keywords">Keywords <span class="flag-tag">--keywords</span></label>
+                  <span class="custom-pill">Custom</span>
+                </div>
+                <input type="text" id="f-keywords" placeholder="Comma-separated title keywords" />
+                <div class="default-note">Default: <code>derived from --topic</code></div>
+              </div>
+
+              <div class="field span-2" id="wrap-clip-mode">
+                <div class="field-head">
+                  <label class="field-label">Advanced Clip Count <span class="flag-tag">--clips / --clips-per-hour</span></label>
+                  <span class="custom-pill">Custom</span>
+                </div>
+                <div class="segmented">
+                  <label><input type="radio" name="clip_mode" value="default" checked /><span>Config default</span></label>
+                  <label><input type="radio" name="clip_mode" value="fixed" /><span>Fixed (--clips)</span></label>
+                  <label><input type="radio" name="clip_mode" value="per_hour" /><span>Per hour (--clips-per-hour)</span></label>
+                </div>
+                <div class="default-note" id="def-clips">Default: <code>loading...</code></div>
+              </div>
+
+              <div class="field hidden" id="wrap-clips">
+                <div class="field-head">
+                  <label class="field-label" for="f-clips">Fixed Count <span class="flag-tag">--clips</span></label>
+                  <span class="custom-pill">Custom</span>
+                </div>
+                <input type="number" id="f-clips" min="1" step="1" placeholder="6" />
+              </div>
+
+              <div class="field hidden" id="wrap-clips-per-hour">
+                <div class="field-head">
+                  <label class="field-label" for="f-clips-per-hour">Clips Per Hour <span class="flag-tag">--clips-per-hour</span></label>
+                  <span class="custom-pill">Custom</span>
+                </div>
+                <input type="number" id="f-clips-per-hour" min="1" step="1" placeholder="2 (CLI flag default)" />
+              </div>
+
+              <div class="field" id="wrap-layout">
+                <div class="field-head">
+                  <label class="field-label" for="f-layout">Layout <span class="flag-tag">--layout</span></label>
+                  <span class="custom-pill">Custom</span>
+                </div>
+                <select id="f-layout">
+                  <option value="">Config default</option>
+                  <option value="auto">auto</option>
+                  <option value="smart">smart</option>
+                  <option value="face">face</option>
+                  <option value="blur">blur</option>
+                  <option value="crop">crop</option>
+                </select>
+                <div class="default-note" id="def-layout">Default: <code>auto</code></div>
+              </div>
+
+              <div class="field" id="wrap-max-age-days">
+                <div class="field-head">
+                  <label class="field-label" for="f-max-age-days">Max VOD Age (days) <span class="flag-tag">--max-age-days</span></label>
+                  <span class="custom-pill">Custom</span>
+                </div>
+                <input type="number" id="f-max-age-days" min="0" step="1" placeholder="No limit" />
+                <div class="default-note" id="def-max-age">Default: <code>none</code></div>
+              </div>
+
+              <div class="field" id="wrap-min-minutes">
+                <div class="field-head">
+                  <label class="field-label" for="f-min-minutes">Min VOD Minutes <span class="flag-tag">--min-minutes</span></label>
+                  <span class="custom-pill">Custom</span>
+                </div>
+                <input type="number" id="f-min-minutes" min="0" step="any" placeholder="60" />
+                <div class="default-note" id="def-min-minutes">Default: <code>60 min</code></div>
+              </div>
+
+              <div class="toggle-row" id="wrap-any-length" style="align-self: stretch; justify-content: center;">
+                <div class="toggle-top">
+                  <label class="toggle-label"><input type="checkbox" id="f-any-length" /> Any Length <span class="flag-tag">--any-length</span></label>
+                  <span class="custom-pill">Custom</span>
+                </div>
+                <div class="default-note">Ignore <code>min_vod_s</code> when searching</div>
+              </div>
+
+              <div class="field span-2" id="wrap-file">
+                <div class="field-head">
+                  <label class="field-label" for="f-file">
+                    Clips JSON File <span class="flag-tag">file</span>
+                    <span id="fileReqBadge" class="req-badge hidden">Required for render_example</span>
+                  </label>
+                  <span class="custom-pill">Custom</span>
+                </div>
+                <input type="text" id="f-file" class="mono-input" placeholder="e.g. examples/clips_offline.json" />
+                <div class="chips" id="exampleChips"></div>
+              </div>
+
+              <div class="field" id="wrap-sections">
+                <div class="field-head">
+                  <label class="field-label" for="f-sections">Sections Dir <span class="flag-tag">--sections</span></label>
+                  <span class="custom-pill">Custom</span>
+                </div>
+                <input type="text" id="f-sections" class="mono-input" placeholder="Folder with .mkv sections" />
+              </div>
+
+              <div class="field" id="wrap-only">
+                <div class="field-head">
+                  <label class="field-label" for="f-only">Only Clips <span class="flag-tag">--only</span></label>
+                  <span class="custom-pill">Custom</span>
+                </div>
+                <input type="text" id="f-only" class="mono-input" placeholder="e.g. 01,05" />
+              </div>
+
+              <div class="field span-2" id="wrap-output-root">
+                <div class="field-head">
+                  <label class="field-label" for="f-output-root">Output Root <span class="flag-tag">--output-root</span></label>
+                  <span class="custom-pill">Custom</span>
+                </div>
+                <input type="text" id="f-output-root" class="mono-input" placeholder="~/Documents/Clips" />
+                <div class="default-note" id="def-output-root">Default: <code>~/Documents/Clips</code></div>
+              </div>
+
+              <div class="field span-2" id="wrap-config">
+                <div class="field-head">
+                  <label class="field-label" for="f-config">Config File <span class="flag-tag">--config</span></label>
+                  <span class="custom-pill">Custom</span>
+                </div>
+                <div class="input-row">
+                  <input type="text" id="f-config" class="mono-input" placeholder="config.json" />
+                  <button type="button" id="btnReloadConfig">Reload Defaults</button>
+                </div>
+              </div>
+
+              <div class="toggles">
+                <div class="toggle-row" id="wrap-mock-llm">
+                  <div class="toggle-top">
+                    <label class="toggle-label"><input type="checkbox" id="f-mock-llm" /> Mock LLM <span class="flag-tag">--mock-llm</span></label>
+                    <span class="custom-pill">Custom</span>
+                  </div>
+                  <div class="default-note">Stub model replies</div>
+                </div>
+
+                <div class="toggle-row" id="wrap-wrapper">
+                  <div class="toggle-top">
+                    <label class="toggle-label"><input type="checkbox" id="f-wrapper" checked /> Use <code>bin/run.sh</code> wrapper</label>
+                    <span class="custom-pill">Custom</span>
+                  </div>
+                  <div class="default-note">Default: <code>on</code> (caffeinate + log)</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="cta-row">
+              <button type="button" id="btnRunAdvanced">Run Advanced Command</button>
+            </div>
+          </details>
         </section>
       </div>
 
-      <!-- RIGHT COLUMN: COMMAND PREVIEW, LIVE CONSOLE & DEFAULTS -->
+      <!-- RIGHT COLUMN: PREVIEW, CONSOLE & DEFAULTS -->
       <div class="col right-col">
-        <!-- Command Preview & Controls -->
         <section class="card">
           <div class="card-header">
             <h2 class="card-title">Command Preview</h2>
           </div>
-          <pre class="cmd-box" id="cmdPreview">bin/run.sh all</pre>
+          <pre class="cmd-box" id="cmdPreview">bin/run.sh all --manual --clips 6</pre>
           <div id="previewError" class="banner error hidden"></div>
           <div id="previewWarnings" class="banner warn hidden"></div>
           <div class="run-actions">
-            <button type="button" class="primary" id="btnRun">Run Command</button>
             <button type="button" class="danger" id="btnStop" disabled>Stop</button>
             <button type="button" id="btnCopy">Copy Command</button>
           </div>
         </section>
 
-        <!-- Live Output Console -->
         <section class="card">
           <div class="card-header" style="margin-bottom: 8px;">
             <h2 class="card-title">Live Output</h2>
@@ -1027,16 +1602,15 @@
               <button type="button" class="small" id="btnClearLogs">Clear</button>
             </div>
           </div>
-          <pre class="log-box" id="logBox">Ready. Configure parameters on the left and click Run Command.</pre>
+          <pre class="log-box" id="logBox">Ready. Paste a YouTube URL or describe what you want clipped.</pre>
           <div id="resultCard" class="result-card hidden"></div>
         </section>
 
-        <!-- Loaded config.json Defaults Reference -->
         <section class="card">
-          <details class="defaults-details" open>
+          <details class="drawer" id="defaultsDrawer">
             <summary>
-              <span>Loaded config.json Defaults</span>
-              <span class="default-note" style="text-transform: none; font-weight: 400;">toggle</span>
+              <span class="drawer-title">Loaded config.json Defaults</span>
+              <span class="default-note">toggle</span>
             </summary>
             <div class="kv-grid" id="defaultsTable">
               <div class="kv-k">Status</div><div class="kv-v">Loading...</div>
@@ -1050,6 +1624,10 @@
   <script>
     (() => {
       let META = null;
+      let activeRoute = "url"; // "url" | "describe"
+      let resolvedState = null; // { intent, effective_clips, pick_reason, llm_used, llm_note, candidates }
+      let selectedIdx = 0;
+
       let logOffset = 0;
       let pollTimer = null;
       let elapsedInterval = null;
@@ -1060,6 +1638,17 @@
       const $ = (id) => document.getElementById(id);
 
       const els = {
+        r1Vod: $("r1-vod"),
+        r1Clips: $("r1-clips"),
+        r1Layout: $("r1-layout"),
+        r2Prompt: $("r2-prompt"),
+        r2Clips: $("r2-clips"),
+        r2Layout: $("r2-layout"),
+        upload: $("f-upload"),
+        noUpload: $("f-no-upload"),
+        uploadDryRun: $("f-upload-dry-run"),
+        privacy: $("f-privacy"),
+        scheduleHours: $("f-schedule-hours"),
         cmd: $("f-cmd"),
         run: $("f-run"),
         newFlag: $("f-new"),
@@ -1086,6 +1675,21 @@
         autoscroll: $("f-autoscroll"),
       };
 
+      function escapeHtml(str) {
+        return String(str)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      function extractVodId(val) {
+        const s = (val || "").trim();
+        if (!s) return "";
+        const m = s.match(/(?:[?&]v=|youtu\.be\/|\/(?:live|shorts|embed)\/)([A-Za-z0-9_-]{11})/);
+        return m ? m[1] : s;
+      }
+
       function getClipMode() {
         const checked = document.querySelector('input[name="clip_mode"]:checked');
         return checked ? checked.value : "default";
@@ -1096,32 +1700,101 @@
         if (target) target.checked = true;
       }
 
-      function getPayload() {
+      function getSelectedCandidate() {
+        if (!resolvedState || !Array.isArray(resolvedState.candidates) || !resolvedState.candidates.length) {
+          return null;
+        }
+        return resolvedState.candidates[selectedIdx] || resolvedState.candidates[0];
+      }
+
+      function getSharedFields() {
         return {
-          cmd: els.cmd.value,
-          file: els.file.value.trim(),
           config: els.config.value.trim(),
           run: els.run.value.trim(),
           new: els.newFlag.checked,
-          manual: els.manual.checked,
           force: els.force.checked,
-          creator: els.creator.value,
           streamer: els.streamer.value.trim(),
-          vod: els.vod.value.trim(),
-          topic: els.topic.value.trim(),
           keywords: els.keywords.value.trim(),
-          clip_mode: getClipMode(),
-          clips: els.clips.value.trim(),
-          clips_per_hour: els.clipsPerHour.value.trim(),
-          layout: els.layout.value,
           any_length: els.anyLength.checked,
           min_minutes: els.minMinutes.value.trim(),
           max_age_days: els.maxAgeDays.value.trim(),
           only: els.only.value.trim(),
           sections: els.sections.value.trim(),
           mock_llm: els.mockLlm.checked,
+          upload: els.upload.checked,
+          no_upload: els.noUpload.checked,
+          privacy: els.privacy.value,
+          schedule_hours: els.scheduleHours.value.trim(),
+          upload_dry_run: els.uploadDryRun.checked,
           output_root: els.outputRoot.value.trim(),
           use_wrapper: els.wrapper.checked,
+          file: els.file.value.trim(),
+        };
+      }
+
+      function getAdvancedPayload() {
+        return {
+          ...getSharedFields(),
+          cmd: els.cmd.value,
+          manual: els.manual.checked,
+          creator: els.creator.value,
+          vod: els.vod.value.trim(),
+          topic: els.topic.value.trim(),
+          clip_mode: getClipMode(),
+          clips: els.clips.value.trim(),
+          clips_per_hour: els.clipsPerHour.value.trim(),
+          layout: els.layout.value,
+        };
+      }
+
+      function getRoutePayload() {
+        const shared = getSharedFields();
+        const advCmd = els.cmd.value;
+        const advClipMode = getClipMode();
+        const advManual = els.manual.checked;
+        const advRun = els.run.value.trim();
+
+        if (activeRoute === "url") {
+          const vod = els.vod.value.trim() || els.r1Vod.value.trim();
+          const clips = advClipMode === "fixed"
+            ? els.clips.value.trim()
+            : (advClipMode === "per_hour" ? "" : (els.r1Clips.value.trim() || "6"));
+          return {
+            ...shared,
+            cmd: advCmd || "all",
+            manual: advRun ? advManual : true,
+            creator: els.creator.value,
+            vod,
+            topic: els.topic.value.trim(),
+            clip_mode: advClipMode === "default" ? "fixed" : advClipMode,
+            clips,
+            clips_per_hour: els.clipsPerHour.value.trim(),
+            layout: els.layout.value || els.r1Layout.value,
+          };
+        }
+
+        // Route 2: Describe (AI)
+        const cand = getSelectedCandidate();
+        const intent = (resolvedState && resolvedState.intent) || {};
+        const vod = els.vod.value.trim() || (cand ? cand.id : "");
+        const matchedCreator = els.creator.value || (cand && cand.matched_creator) || intent.creator_key || "";
+        const matchedTopic = els.topic.value.trim() || intent.topic || "";
+        const routeClips = els.r2Clips.value.trim() || (resolvedState && resolvedState.effective_clips ? String(resolvedState.effective_clips) : "6");
+        const clips = advClipMode === "fixed"
+          ? els.clips.value.trim()
+          : (advClipMode === "per_hour" ? "" : routeClips);
+
+        return {
+          ...shared,
+          cmd: advCmd || "all",
+          manual: advRun ? advManual : true,
+          creator: matchedCreator,
+          vod,
+          topic: matchedTopic,
+          clip_mode: advClipMode === "default" ? "fixed" : advClipMode,
+          clips,
+          clips_per_hour: els.clipsPerHour.value.trim(),
+          layout: els.layout.value || els.r2Layout.value,
         };
       }
 
@@ -1146,29 +1819,26 @@
 
         if (p.cmd === "render_example") {
           if (!p.file) {
-            error = "render_example requires a clips JSON file path in the 'file' field.";
+            error = "render_example requires a clips JSON file path in Advanced Options.";
           } else {
             args.push(p.file);
           }
         }
 
-        if (p.config && !isDefaultConfigInput(p.config)) {
-          args.push("--config", p.config);
-        }
+        if (p.config && !isDefaultConfigInput(p.config)) args.push("--config", p.config);
         if (p.run) args.push("--run", p.run);
         if (p.new) args.push("--new");
         if (p.manual) args.push("--manual");
         if (p.force) args.push("--force");
         if (p.creator) args.push("--creator", p.creator);
         if (p.streamer) args.push("--streamer", p.streamer);
-        if (p.vod) args.push("--vod", p.vod);
+        const vodId = extractVodId(p.vod);
+        if (vodId) args.push("--vod", vodId);
         if (p.topic) args.push("--topic", p.topic);
         if (p.keywords) args.push("--keywords", p.keywords);
 
         if (p.clip_mode === "fixed") {
-          if (!p.clips) {
-            error = error || "--clips requires a positive integer when Fixed mode is selected.";
-          } else if (!/^\d+$/.test(p.clips) || parseInt(p.clips, 10) <= 0) {
+          if (!p.clips || !/^\d+$/.test(String(p.clips)) || parseInt(p.clips, 10) <= 0) {
             error = error || "--clips must be a positive integer.";
           } else {
             args.push("--clips", String(parseInt(p.clips, 10)));
@@ -1211,20 +1881,26 @@
         if (p.only) args.push("--only", p.only);
         if (p.sections) args.push("--sections", p.sections);
         if (p.mock_llm) args.push("--mock-llm");
+        if (p.upload) args.push("--upload");
+        if (p.no_upload) args.push("--no-upload");
+        if (p.upload && p.no_upload) warnings.push("--no-upload overrides --upload.");
+        if (p.privacy) args.push("--privacy", p.privacy);
+        if (p.schedule_hours !== "") {
+          const sh = Number(p.schedule_hours);
+          if (!Number.isFinite(sh) || sh < 0) {
+            error = error || "--schedule-hours must be 0 or greater.";
+          } else {
+            args.push("--schedule-hours", String(sh));
+          }
+        }
+        if (p.upload_dry_run) args.push("--upload-dry-run");
         if (p.output_root) args.push("--output-root", p.output_root);
 
-        if (p.streamer && p.creator) {
-          warnings.push("--streamer overrides --creator.");
-        }
-
-        const autoManual = Boolean(p.streamer || p.topic || p.keywords || p.any_length || hasMinMinutes) && !p.run && !p.manual;
-        if (autoManual) {
-          warnings.push("run_daily.py automatically enables --manual for custom streamer/topic/length runs without --run.");
-        }
+        if (p.streamer && p.creator) warnings.push("--streamer overrides --creator.");
 
         const prefix = p.use_wrapper ? "bin/run.sh" : "venv/bin/python bin/run_daily.py";
         const displayCmd = prefix + " " + args.map(shQuote).join(" ");
-        return { displayCmd, warnings, error, autoManual };
+        return { displayCmd, warnings, error };
       }
 
       function setCustomState(wrapId, isCustom) {
@@ -1232,48 +1908,68 @@
         if (el) el.classList.toggle("is-custom", Boolean(isCustom));
       }
 
-      function syncUIState() {
-        const p = getPayload();
-        const clipMode = p.clip_mode;
+      function syncLayoutSelects(source) {
+        const val = source.value;
+        [els.r1Layout, els.r2Layout, els.layout].forEach((sel) => {
+          if (sel !== source) sel.value = val;
+        });
+      }
 
+      function syncUIState() {
+        const clipMode = getClipMode();
         $("wrap-clips").classList.toggle("hidden", clipMode !== "fixed");
         $("wrap-clips-per-hour").classList.toggle("hidden", clipMode !== "per_hour");
+        els.minMinutes.disabled = els.anyLength.checked;
+        $("fileReqBadge").classList.toggle("hidden", els.cmd.value !== "render_example");
 
-        els.minMinutes.disabled = p.any_length;
+        const advChecks = [
+          ["wrap-cmd", els.cmd.value !== "all"],
+          ["wrap-run", els.run.value.trim() !== ""],
+          ["wrap-new", els.newFlag.checked],
+          ["wrap-manual", els.manual.checked],
+          ["wrap-force", els.force.checked],
+          ["wrap-creator", els.creator.value !== ""],
+          ["wrap-streamer", els.streamer.value.trim() !== ""],
+          ["wrap-vod", els.vod.value.trim() !== ""],
+          ["wrap-topic", els.topic.value.trim() !== ""],
+          ["wrap-keywords", els.keywords.value.trim() !== ""],
+          ["wrap-clip-mode", clipMode !== "default"],
+          ["wrap-clips", clipMode === "fixed" && els.clips.value.trim() !== ""],
+          ["wrap-clips-per-hour", clipMode === "per_hour"],
+          ["wrap-layout", els.layout.value !== ""],
+          ["wrap-any-length", els.anyLength.checked],
+          ["wrap-min-minutes", !els.anyLength.checked && els.minMinutes.value.trim() !== ""],
+          ["wrap-max-age-days", els.maxAgeDays.value.trim() !== ""],
+          ["wrap-file", els.file.value.trim() !== ""],
+          ["wrap-sections", els.sections.value.trim() !== ""],
+          ["wrap-only", els.only.value.trim() !== ""],
+          ["wrap-mock-llm", els.mockLlm.checked],
+          ["wrap-output-root", els.outputRoot.value.trim() !== ""],
+          ["wrap-config", !isDefaultConfigInput(els.config.value)],
+          ["wrap-wrapper", !els.wrapper.checked],
+        ];
+        let advActive = 0;
+        advChecks.forEach(([id, flag]) => {
+          setCustomState(id, flag);
+          if (flag && !["wrap-clips", "wrap-clips-per-hour"].includes(id)) advActive += 1;
+        });
+        const advPill = $("advCountPill");
+        if (advActive > 0) {
+          advPill.textContent = `${advActive} active`;
+          advPill.className = "pill accent";
+        } else {
+          advPill.className = "pill hidden";
+        }
 
-        const stageHighlighted = ["render_example", "retitle", "retrim"].includes(p.cmd);
-        $("stageCard").classList.toggle("highlight", stageHighlighted);
-        $("fileReqBadge").classList.toggle("hidden", p.cmd !== "render_example");
+        setCustomState("wrap-upload", els.upload.checked);
+        setCustomState("wrap-no-upload", els.noUpload.checked);
+        setCustomState("wrap-upload-dry-run", els.uploadDryRun.checked);
+        setCustomState("wrap-privacy", els.privacy.value !== "");
+        setCustomState("wrap-schedule-hours", els.scheduleHours.value.trim() !== "");
 
-        // Mark custom badges
-        setCustomState("wrap-cmd", p.cmd !== "all");
-        setCustomState("wrap-run", p.run !== "");
-        setCustomState("wrap-new", p.new);
-        setCustomState("wrap-manual", p.manual);
-        setCustomState("wrap-force", p.force);
-        setCustomState("wrap-creator", p.creator !== "");
-        setCustomState("wrap-streamer", p.streamer !== "");
-        setCustomState("wrap-vod", p.vod !== "");
-        setCustomState("wrap-topic", p.topic !== "");
-        setCustomState("wrap-keywords", p.keywords !== "");
-        setCustomState("wrap-clip-mode", clipMode !== "default");
-        setCustomState("wrap-clips", clipMode === "fixed" && p.clips !== "");
-        setCustomState("wrap-clips-per-hour", clipMode === "per_hour");
-        setCustomState("wrap-layout", p.layout !== "");
-        setCustomState("wrap-any-length", p.any_length);
-        setCustomState("wrap-min-minutes", !p.any_length && p.min_minutes !== "");
-        setCustomState("wrap-max-age-days", p.max_age_days !== "");
-        setCustomState("wrap-file", p.file !== "");
-        setCustomState("wrap-sections", p.sections !== "");
-        setCustomState("wrap-only", p.only !== "");
-        setCustomState("wrap-mock-llm", p.mock_llm);
-        setCustomState("wrap-output-root", p.output_root !== "");
-        setCustomState("wrap-config", !isDefaultConfigInput(p.config));
-        setCustomState("wrap-wrapper", !p.use_wrapper);
-
-        const { displayCmd, warnings, error, autoManual } = buildClientPreview(p);
+        const p = getRoutePayload();
+        const { displayCmd, warnings, error } = buildClientPreview(p);
         $("cmdPreview").textContent = displayCmd;
-        $("manualImpliedNote").classList.toggle("hidden", !autoManual);
 
         const errEl = $("previewError");
         if (error) {
@@ -1291,43 +1987,170 @@
           warnEl.classList.add("hidden");
         }
 
-        $("btnRun").disabled = isRunning || Boolean(error);
+        const urlMissing = activeRoute === "url" && !extractVodId(p.vod);
+        $("btnStartUrl").disabled = isRunning || Boolean(error) || urlMissing;
+        $("btnConfirmStart").disabled = isRunning || Boolean(error) || !getSelectedCandidate();
+        $("btnRunAdvanced").disabled = isRunning;
         $("btnStop").disabled = !isRunning;
       }
 
-      function escapeHtml(str) {
-        return String(str)
-          .replace(/&/g, "&amp;")
-          .replace(/</g, "&lt;")
-          .replace(/>/g, "&gt;")
-          .replace(/"/g, "&quot;");
+      function switchRoute(route) {
+        activeRoute = route;
+        $("tabUrl").classList.toggle("active", route === "url");
+        $("tabDescribe").classList.toggle("active", route === "describe");
+        $("panelUrl").classList.toggle("hidden", route !== "url");
+        $("panelDescribe").classList.toggle("hidden", route !== "describe");
+        syncUIState();
+      }
+
+      function renderResolveResults() {
+        const panel = $("resolveResults");
+        if (!resolvedState || !Array.isArray(resolvedState.candidates) || !resolvedState.candidates.length) {
+          panel.classList.add("hidden");
+          return;
+        }
+        panel.classList.remove("hidden");
+
+        const intent = resolvedState.intent || {};
+        const banner = $("resolveInfoBanner");
+        const parts = [];
+        if (intent.search_query) parts.push(`Query: "${intent.search_query}"`);
+        if (resolvedState.pick_reason) parts.push(resolvedState.pick_reason);
+        if (!resolvedState.llm_used && resolvedState.llm_note) parts.push(resolvedState.llm_note);
+        banner.textContent = parts.join(" · ");
+        banner.className = `banner ${resolvedState.llm_used ? "info" : "warn"}`;
+
+        const c = getSelectedCandidate();
+        const viewsText = typeof c.view_count === "number" ? `${c.view_count.toLocaleString()} views` : "";
+        const pills = [];
+        if (c.duration_text) pills.push(`<span class="pill">${escapeHtml(c.duration_text)}</span>`);
+        if (c.matched_creator) pills.push(`<span class="pill accent">Matched creator: ${escapeHtml(c.matched_creator)}</span>`);
+        if (c.used) pills.push(`<span class="pill warn">Already clipped</span>`);
+
+        $("selectedMatchBox").innerHTML = `
+          <div class="match-card">
+            <img class="match-thumb" src="${escapeHtml(c.thumbnail)}" alt="" />
+            <div class="match-info">
+              <a class="match-title" href="${escapeHtml(c.url)}" target="_blank" rel="noopener">${escapeHtml(c.title)}</a>
+              <div class="match-meta">
+                <span>${escapeHtml(c.channel || "Unknown channel")}</span>
+                ${viewsText ? `<span>· ${escapeHtml(viewsText)}</span>` : ""}
+              </div>
+              <div class="match-meta">${pills.join("")}</div>
+            </div>
+          </div>
+        `;
+
+        const alts = resolvedState.candidates
+          .map((item, idx) => ({ item, idx }))
+          .filter(({ idx }) => idx !== selectedIdx);
+
+        if (alts.length) {
+          $("alternatesWrap").classList.remove("hidden");
+          $("alternatesList").innerHTML = alts.map(({ item, idx }) => `
+            <button type="button" class="alt-item" data-idx="${idx}">
+              <span class="alt-title">${escapeHtml(item.title)}</span>
+              <span class="alt-sub">${escapeHtml(item.channel || "")}${item.duration_text ? " · " + escapeHtml(item.duration_text) : ""}</span>
+            </button>
+          `).join("");
+          $("alternatesList").querySelectorAll("button[data-idx]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              selectedIdx = parseInt(btn.getAttribute("data-idx"), 10) || 0;
+              renderResolveResults();
+              syncUIState();
+            });
+          });
+        } else {
+          $("alternatesWrap").classList.add("hidden");
+          $("alternatesList").innerHTML = "";
+        }
+
+        const chips = [];
+        chips.push(`<span class="pill">--vod ${escapeHtml(c.id)}</span>`);
+        const clipCount = els.r2Clips.value.trim() || resolvedState.effective_clips || 6;
+        chips.push(`<span class="pill">--clips ${escapeHtml(clipCount)}</span>`);
+        if (c.matched_creator || intent.creator_key) {
+          chips.push(`<span class="pill">--creator ${escapeHtml(c.matched_creator || intent.creator_key)}</span>`);
+        }
+        if (intent.topic) {
+          chips.push(`<span class="pill">--topic ${escapeHtml(intent.topic)}</span>`);
+        }
+        $("resolveSummaryChips").innerHTML = chips.join("");
+      }
+
+      async function findVideo() {
+        const prompt = els.r2Prompt.value.trim();
+        const errBox = $("resolveError");
+        errBox.classList.add("hidden");
+        if (!prompt) {
+          errBox.textContent = "Enter a description of the video or stream you want clipped.";
+          errBox.classList.remove("hidden");
+          return;
+        }
+        $("btnFindVideo").disabled = true;
+        $("resolveBusyText").classList.remove("hidden");
+        try {
+          const res = await fetch("/api/resolve", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              prompt,
+              clips: parseInt(els.r2Clips.value.trim() || "6", 10) || 6,
+              config: els.config.value.trim(),
+              mock_llm: els.mockLlm.checked,
+            }),
+          });
+          const data = await res.json();
+          if (!res.ok || !data.ok) {
+            errBox.textContent = data.error || "Failed to search for videos.";
+            errBox.classList.remove("hidden");
+            return;
+          }
+          resolvedState = data;
+          selectedIdx = 0;
+          if (data.intent && data.intent.clips && (!els.r2Clips.value.trim() || els.r2Clips.value.trim() === "6")) {
+            els.r2Clips.value = String(data.intent.clips);
+          }
+          if (!data.candidates || !data.candidates.length) {
+            $("resolveResults").classList.add("hidden");
+            errBox.textContent = data.pick_reason || "No matching YouTube videos found.";
+            errBox.classList.remove("hidden");
+          } else {
+            renderResolveResults();
+          }
+          syncUIState();
+        } catch (e) {
+          errBox.textContent = String(e);
+          errBox.classList.remove("hidden");
+        } finally {
+          $("btnFindVideo").disabled = false;
+          $("resolveBusyText").classList.add("hidden");
+        }
       }
 
       function populateMeta(meta) {
         META = meta;
         const d = meta.defaults || {};
 
-        // Header config pill & error banner
         const pill = $("loadedConfigPill");
         const cfgErr = $("configErrorBanner");
         if (meta.config_error) {
           pill.textContent = "config error";
-          pill.classList.add("err");
+          pill.className = "pill err";
           cfgErr.textContent = meta.config_error;
           cfgErr.classList.remove("hidden");
         } else {
           const baseName = (d.loaded_config_path || "config.json").split("/").pop();
           pill.textContent = baseName;
-          pill.classList.remove("err");
+          pill.className = "pill";
           cfgErr.classList.add("hidden");
         }
 
-        // Creators dropdown
         const prevCreator = els.creator.value;
         els.creator.innerHTML = "";
         const autoOpt = document.createElement("option");
         autoOpt.value = "";
-        autoOpt.textContent = `Auto-alternate (next: ${d.next_creator || "auto"})`;
+        autoOpt.textContent = "None (auto-detect from video)";
         els.creator.appendChild(autoOpt);
         (meta.creators || []).forEach((c) => {
           const opt = document.createElement("option");
@@ -1338,25 +2161,22 @@
         if ([...els.creator.options].some((o) => o.value === prevCreator)) {
           els.creator.value = prevCreator;
         }
-        $("def-creator").innerHTML = `Default: <code>auto-alternate (next: ${escapeHtml(d.next_creator || "none")})</code>`;
+        $("def-creator").innerHTML = "Default: <code>auto-detect from video</code>";
 
-        // Streamers datalist
         const sList = $("streamers-list");
         sList.innerHTML = "";
         (meta.creators || []).forEach((c) => {
           const o = document.createElement("option");
           o.value = c.key;
-          o.label = `${c.name} (configured)`;
+          o.label = c.name;
           sList.appendChild(o);
         });
         (meta.fallback_streamers || []).forEach((fs) => {
           const o = document.createElement("option");
           o.value = fs;
-          o.label = "fallback streamer";
           sList.appendChild(o);
         });
 
-        // Runs datalist
         const rList = $("runs-list");
         rList.innerHTML = "";
         (meta.runs || []).forEach((r) => {
@@ -1370,40 +2190,20 @@
           rList.appendChild(o);
         });
 
-        // Topic chips
         const tChips = $("topicChips");
         tChips.innerHTML = "";
-        const anyChip = document.createElement("button");
-        anyChip.type = "button";
-        anyChip.className = "chip";
-        anyChip.textContent = "any";
-        anyChip.addEventListener("click", () => {
-          els.topic.value = "any";
-          syncUIState();
-        });
-        tChips.appendChild(anyChip);
-
-        (meta.topic_presets || []).forEach((tp) => {
+        ["any", ...(meta.topic_presets || []).map((tp) => tp.key)].forEach((key) => {
           const b = document.createElement("button");
           b.type = "button";
           b.className = "chip";
-          b.textContent = `${tp.key} (${tp.name})`;
+          b.textContent = key;
           b.addEventListener("click", () => {
-            els.topic.value = tp.key;
+            els.topic.value = key;
             syncUIState();
           });
           tChips.appendChild(b);
         });
 
-        if (d.topic && typeof d.topic === "object" && d.topic.name && !d.topic.pending) {
-          $("def-topic").innerHTML = `Default: <code>${escapeHtml(d.topic.name)}</code> (from config)`;
-        } else if (typeof d.topic === "string" && d.topic) {
-          $("def-topic").innerHTML = `Default: <code>${escapeHtml(d.topic)}</code> (from config)`;
-        } else {
-          $("def-topic").innerHTML = `Default: <code>none (inferred from video)</code>`;
-        }
-
-        // Example file chips
         const exChips = $("exampleChips");
         exChips.innerHTML = "";
         (meta.examples || []).forEach((exPath) => {
@@ -1418,54 +2218,45 @@
           exChips.appendChild(b);
         });
 
-        // Clip count defaults
         const clipSummary = d.clip_count_mode === "per_hour"
           ? `per_hour: ${d.clips_per_hour}/hr, min ${d.min_clips}, max ${d.max_clips}`
           : `fixed: ${d.clips_per_day}/day`;
-        $("def-clips").innerHTML = `Default: <code>${escapeHtml(clipSummary)}</code>`;
-        els.clips.placeholder = String(d.clips_per_day ?? 6);
-        $("def-clips-per-hour").innerHTML = `Blank = CLI bare flag (const <code>2</code>); config default = <code>${escapeHtml(d.clips_per_hour)}</code>`;
+        $("def-clips").innerHTML = `Config default: <code>${escapeHtml(clipSummary)}</code> (Route 1 &amp; 2 default to <code>6</code>)`;
 
-        // Layout defaults
-        const cfgOpt = els.layout.options[0];
-        if (cfgOpt) {
-          cfgOpt.textContent = `Config default (${d.layout || "auto"})`;
-        }
-        $("def-layout").innerHTML = `Default: <code>${escapeHtml(d.layout || "auto")}</code> · non-stream fallback: <code>${escapeHtml(d.auto_nonstream_layout || "smart")}</code>`;
+        const layoutNote = `Default: <code>${escapeHtml(d.layout || "auto")}</code> · non-stream: <code>${escapeHtml(d.auto_nonstream_layout || "smart")}</code>`;
+        $("r1-layout-note").innerHTML = layoutNote;
+        $("r2-layout-note").innerHTML = layoutNote;
+        $("def-layout").innerHTML = `Default: <code>${escapeHtml(d.layout || "auto")}</code>`;
+        [els.r1Layout, els.r2Layout, els.layout].forEach((sel) => {
+          if (sel.options[0]) sel.options[0].textContent = `auto (config: ${d.layout || "auto"})`;
+        });
 
-        // Length & age defaults
         els.minMinutes.placeholder = String(d.min_vod_minutes ?? 60);
-        $("def-min-minutes").innerHTML = `Default: <code>${escapeHtml(d.min_vod_minutes)} min</code> (<code>min_vod_s: ${escapeHtml(d.min_vod_s)}s</code>)`;
-
-        if (d.max_vod_age_days !== null && d.max_vod_age_days !== undefined) {
+        $("def-min-minutes").innerHTML = `Default: <code>${escapeHtml(d.min_vod_minutes)} min</code>`;
+        if (d.max_vod_age_days != null) {
           els.maxAgeDays.placeholder = String(d.max_vod_age_days);
-          $("def-max-age").innerHTML = `Default: <code>${escapeHtml(d.max_vod_age_days)} days</code> (from config.json)`;
+          $("def-max-age").innerHTML = `Default: <code>${escapeHtml(d.max_vod_age_days)} days</code>`;
         } else {
           els.maxAgeDays.placeholder = "No limit";
-          $("def-max-age").innerHTML = `Default: <code>none (no age limit)</code>`;
+          $("def-max-age").innerHTML = `Default: <code>none</code>`;
         }
 
-        // Paths defaults
-        els.outputRoot.placeholder = d.output_root_raw || "~/Documents/Clips";
-        $("def-output-root").innerHTML = `Default: <code>${escapeHtml(d.output_root_raw || "~/Documents/Clips")}</code> → <code>${escapeHtml(d.output_root || "")}</code>`;
-        $("def-config").innerHTML = `Default: <code>config.json</code> (<code>${escapeHtml(d.config_path || "")}</code>)`;
+        const ytCfg = d.youtube || {};
+        $("def-privacy").innerHTML = `Default: <code>${escapeHtml(ytCfg.privacy_status || "private")}</code>`;
+        $("def-schedule-hours").innerHTML = `Default: <code>${escapeHtml(ytCfg.schedule_spacing_hours ?? 0)}h</code>`;
 
-        // Defaults summary table
-        const topicDesc = (d.topic && typeof d.topic === "object" && !d.topic.pending)
-          ? (d.topic.name || "configured")
-          : (typeof d.topic === "string" && d.topic ? d.topic : "none (inferred from video)");
+        els.outputRoot.placeholder = d.output_root_raw || "~/Documents/Clips";
+        $("def-output-root").innerHTML = `Default: <code>${escapeHtml(d.output_root_raw || "~/Documents/Clips")}</code>`;
+
         const rows = [
-          ["Next daily creator", `${d.next_creator || "—"} (first_creator: ${d.first_creator || "—"})`],
           ["Output root", `${d.output_root_raw} (${d.output_root})`],
-          ["Work root", d.work_root || "—"],
           ["Layout", `${d.layout} (non-stream: ${d.auto_nonstream_layout})`],
-          ["Clip count rule", clipSummary],
+          ["Config clip rule", clipSummary],
           ["Clip length range", `${d.clip_min_s}–${d.clip_max_s}s (target ${d.clip_target_s}s)`],
           ["Min VOD length", `${d.min_vod_minutes} min (${d.min_vod_s}s)`],
-          ["Max VOD age", d.max_vod_age_days != null ? `${d.max_vod_age_days} days` : "none (unlimited)"],
-          ["Default topic", topicDesc],
+          ["Max VOD age", d.max_vod_age_days != null ? `${d.max_vod_age_days} days` : "none"],
           ["LLM model", `${d.llm_model || "—"} @ ${d.llm_base_url || "—"}`],
-          ["Deliver batch size", d.deliver_batch_size === 0 ? "0 (flat date folder)" : String(d.deliver_batch_size)],
+          ["YouTube upload", `${ytCfg.enabled ? "enabled" : "disabled"} (${ytCfg.privacy_status || "private"})`],
         ];
         $("defaultsTable").innerHTML = rows
           .map(([k, v]) => `<div class="kv-k">${escapeHtml(k)}</div><div class="kv-v">${escapeHtml(v)}</div>`)
@@ -1479,6 +2270,149 @@
         const res = await fetch(`/api/meta${q}`, { cache: "no-store" });
         const data = await res.json();
         populateMeta(data);
+      }
+
+      function showYtMessage(text, isError) {
+        const b = $("ytMsgBanner");
+        if (!text) {
+          b.classList.add("hidden");
+          return;
+        }
+        b.textContent = text;
+        b.className = `banner ${isError ? "error" : "info"}`;
+      }
+
+      function renderYouTubeStatus(st) {
+        const pill = $("ytStatusPill");
+        const headerPill = $("ytHeaderPill");
+        const headerText = $("ytHeaderText");
+        const info = $("ytConnInfo");
+        const chanRow = $("ytChannelRow");
+        const avatar = $("ytAvatar");
+        const chanName = $("ytChannelName");
+        const chanMeta = $("ytChannelMeta");
+        const credMeta = $("ytCredMeta");
+        const warnBanner = $("ytWarnBanner");
+        const btnConnect = $("btnYtConnect");
+        const btnDisconnect = $("btnYtDisconnect");
+        const setupDetails = $("ytSetupDetails");
+
+        headerPill.className = "yt-pill-btn";
+
+        if (!st || !st.ok) {
+          pill.textContent = "Unavailable";
+          pill.className = "pill warn";
+          headerPill.classList.add("warn");
+          headerText.textContent = "YouTube: error";
+          chanRow.classList.add("hidden");
+          info.classList.remove("hidden");
+          info.textContent = (st && st.error) || "Unable to read YouTube status.";
+          return;
+        }
+
+        if (st.redirect_uri) {
+          $("ytRedirectUri").value = st.redirect_uri;
+        }
+
+        if (st.connected && st.channel) {
+          const ch = st.channel;
+          const title = ch.title || ch.custom_url || "Connected";
+          const handle = ch.custom_url || ch.id || "";
+          pill.textContent = st.verified_live ? `Active: ${title}` : `Connected: ${title}`;
+          pill.className = "pill ok";
+          headerPill.classList.add("ok");
+          headerText.textContent = `YouTube: ${title}`;
+
+          chanRow.classList.remove("hidden");
+          info.classList.add("hidden");
+          chanName.textContent = title;
+          chanMeta.textContent = [handle, ch.id && ch.id !== handle ? ch.id : null, ch.video_count != null ? `${ch.video_count} videos` : null]
+            .filter(Boolean)
+            .join(" · ");
+          if (ch.thumbnail) {
+            avatar.src = ch.thumbnail;
+            avatar.classList.remove("hidden");
+          } else {
+            avatar.classList.add("hidden");
+          }
+          btnConnect.textContent = "Reconnect Account";
+          btnConnect.disabled = false;
+          btnDisconnect.classList.remove("hidden");
+          setupDetails.open = false;
+        } else {
+          chanRow.classList.add("hidden");
+          info.classList.remove("hidden");
+          btnDisconnect.classList.toggle("hidden", !st.has_token);
+
+          if (st.has_client_secrets) {
+            pill.textContent = st.error ? "Action needed" : "Sign-in needed";
+            pill.className = st.error ? "pill err" : "pill warn";
+            headerPill.classList.add("warn");
+            headerText.textContent = st.error ? "YouTube: action needed" : "YouTube: sign in";
+            info.textContent = st.error
+              ? "OAuth credentials saved, but verification failed. Reconnect your Google account."
+              : "OAuth credentials saved. Click Connect Channel (OAuth) to sign in with Google.";
+            btnConnect.textContent = "Connect Channel (OAuth)";
+            btnConnect.disabled = false;
+            setupDetails.open = Boolean(st.error);
+          } else {
+            pill.textContent = "Not connected";
+            pill.className = "pill";
+            headerText.textContent = "YouTube: not set up";
+            info.textContent = "Not connected. Save Google Cloud Desktop OAuth credentials below to enable Shorts uploads.";
+            btnConnect.textContent = "Connect Channel (OAuth)";
+            btnConnect.disabled = true;
+            setupDetails.open = true;
+          }
+        }
+
+        const metaParts = [];
+        if (st.client_id_masked) metaParts.push(`Client: ${st.client_id_masked} (${st.client_type || "installed"})`);
+        if (st.token_expires_at) metaParts.push(`Token expires: ${st.token_expires_at}`);
+        if (metaParts.length) {
+          credMeta.textContent = metaParts.join(" · ");
+          credMeta.classList.remove("hidden");
+        } else {
+          credMeta.classList.add("hidden");
+        }
+
+        if (st.error) {
+          showYtMessage(st.error, true);
+        }
+
+        if (Array.isArray(st.warnings) && st.warnings.length) {
+          warnBanner.textContent = st.warnings.join(" ");
+          warnBanner.classList.remove("hidden");
+        } else {
+          warnBanner.classList.add("hidden");
+        }
+
+        if (st.settings) {
+          const s = st.settings;
+          $("f-yt-cfg-enabled").checked = Boolean(s.enabled);
+          $("f-yt-cfg-privacy").value = s.privacy_status || "private";
+          $("f-yt-cfg-spacing").value = s.schedule_spacing_hours ?? 0;
+          if ([...$("f-yt-cfg-category").options].some((o) => o.value === String(s.category_id))) {
+            $("f-yt-cfg-category").value = String(s.category_id);
+          }
+          $("f-yt-cfg-append-shorts").checked = s.append_shorts_hashtag !== false;
+          $("f-yt-cfg-credit").checked = Boolean(s.include_source_credit);
+          $("f-yt-cfg-kids").checked = Boolean(s.made_for_kids);
+        }
+      }
+
+      async function loadYouTubeStatus(verify) {
+        try {
+          const cfg = els.config.value.trim();
+          const params = new URLSearchParams();
+          if (cfg) params.set("config", cfg);
+          params.set("verify", verify ? "1" : "0");
+          const res = await fetch(`/api/youtube/status?${params.toString()}`, { cache: "no-store" });
+          const data = await res.json();
+          renderYouTubeStatus(data);
+        } catch {
+          // ignore
+        }
       }
 
       function formatDuration(startIso, endIso) {
@@ -1514,15 +2448,23 @@
           ["vod", r.vod],
           ["clips_planned", r.clips_planned],
           ["clips_rendered", r.clips_rendered],
+          ["clips_uploaded", r.clips_uploaded],
           ["delivered_to", r.delivered_to],
           ["stages_done", Array.isArray(r.stages_done) ? r.stages_done.join(", ") : null],
           ["outputs", Array.isArray(r.outputs) ? r.outputs.join(", ") : null],
           ["error", r.error],
         ].filter(([, val]) => val !== undefined && val !== null && val !== "");
 
-        const kvHtml = fields
+        let kvHtml = fields
           .map(([k, v]) => `<div class="kv-k">${escapeHtml(k)}</div><div class="kv-v">${escapeHtml(String(v))}</div>`)
           .join("");
+
+        if (Array.isArray(r.youtube_urls) && r.youtube_urls.length) {
+          const linksHtml = r.youtube_urls
+            .map((u) => `<a href="${escapeHtml(u)}" target="_blank" rel="noopener noreferrer">${escapeHtml(u)}</a>`)
+            .join("");
+          kvHtml += `<div class="kv-k">youtube_urls</div><div class="kv-v yt-links">${linksHtml}</div>`;
+        }
 
         card.innerHTML = `
           <div class="result-title">
@@ -1546,7 +2488,7 @@
         } else if (data.exit_code === 0) {
           pill.classList.add("ok");
           pill.textContent = "Success (exit 0)";
-        } else if (data.exit_code !== null && data.exit_code !== undefined) {
+        } else if (data.exit_code != null) {
           pill.classList.add("fail");
           pill.textContent = `Failed (exit ${data.exit_code})`;
         } else {
@@ -1574,11 +2516,8 @@
             if (logOffset === 0 && box.textContent.startsWith("Ready.")) {
               box.textContent = "";
             }
-            const chunk = data.lines.join("\n") + "\n";
-            box.textContent += chunk;
-            if (els.autoscroll.checked) {
-              box.scrollTop = box.scrollHeight;
-            }
+            box.textContent += data.lines.join("\n") + "\n";
+            if (els.autoscroll.checked) box.scrollTop = box.scrollHeight;
           }
           logOffset = data.next_offset || logOffset;
           const wasRunning = isRunning;
@@ -1587,8 +2526,8 @@
             stopPolling();
             loadMeta(els.config.value.trim());
           }
-        } catch (err) {
-          // Ignore transient network hiccup during poll
+        } catch {
+          // ignore transient poll errors
         }
       }
 
@@ -1604,8 +2543,7 @@
         }
       }
 
-      async function runPayload(overridePayload) {
-        const payload = overridePayload || getPayload();
+      async function runPayload(payload) {
         try {
           const buildRes = await fetch("/api/build", {
             method: "POST",
@@ -1618,6 +2556,7 @@
             $("previewError").classList.remove("hidden");
             return;
           }
+          $("cmdPreview").textContent = buildData.cmd_display;
 
           $("logBox").textContent = "";
           logOffset = 0;
@@ -1646,6 +2585,21 @@
       }
 
       function resetForm() {
+        els.r1Vod.value = "";
+        els.r1Clips.value = "6";
+        els.r2Prompt.value = "";
+        els.r2Clips.value = "6";
+        resolvedState = null;
+        selectedIdx = 0;
+        $("resolveResults").classList.add("hidden");
+        $("resolveError").classList.add("hidden");
+
+        els.upload.checked = false;
+        els.noUpload.checked = false;
+        els.uploadDryRun.checked = false;
+        els.privacy.value = "";
+        els.scheduleHours.value = "";
+
         els.cmd.value = "all";
         els.run.value = "";
         els.newFlag.checked = false;
@@ -1659,6 +2613,8 @@
         setClipMode("default");
         els.clips.value = "";
         els.clipsPerHour.value = "";
+        els.r1Layout.value = "";
+        els.r2Layout.value = "";
         els.layout.value = "";
         els.anyLength.checked = false;
         els.minMinutes.value = "";
@@ -1670,13 +2626,27 @@
         els.outputRoot.value = "";
         els.config.value = "";
         els.wrapper.checked = true;
+
         loadMeta("");
+        loadYouTubeStatus(true);
         syncUIState();
       }
 
-      // Wire events
+      // Route tabs
+      $("tabUrl").addEventListener("click", () => switchRoute("url"));
+      $("tabDescribe").addEventListener("click", () => switchRoute("describe"));
+
+      // Sync layout dropdowns
+      [els.r1Layout, els.r2Layout, els.layout].forEach((sel) => {
+        sel.addEventListener("change", () => {
+          syncLayoutSelects(sel);
+          syncUIState();
+        });
+      });
+
+      // Wire all inputs
       Object.values(els).forEach((el) => {
-        if (!el || el === els.autoscroll) return;
+        if (!el || [els.autoscroll, els.r1Layout, els.r2Layout, els.layout].includes(el)) return;
         el.addEventListener("input", syncUIState);
         el.addEventListener("change", syncUIState);
       });
@@ -1684,26 +2654,29 @@
         r.addEventListener("change", syncUIState);
       });
 
-      $("btnRun").addEventListener("click", () => runPayload(null));
+      // Primary actions
+      $("btnStartUrl").addEventListener("click", () => runPayload(getRoutePayload()));
+      $("btnFindVideo").addEventListener("click", findVideo);
+      $("btnConfirmStart").addEventListener("click", () => runPayload(getRoutePayload()));
+      $("btnRunAdvanced").addEventListener("click", () => runPayload(getAdvancedPayload()));
+
+      $("r1-vod").addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !$("btnStartUrl").disabled) {
+          e.preventDefault();
+          runPayload(getRoutePayload());
+        }
+      });
 
       $("btnQuickCheck").addEventListener("click", () => {
         runPayload({ cmd: "check", config: els.config.value.trim(), use_wrapper: false });
       });
-
       $("btnQuickStatus").addEventListener("click", () => {
-        runPayload({
-          cmd: "status",
-          config: els.config.value.trim(),
-          run: els.run.value.trim(),
-          use_wrapper: false,
-        });
+        runPayload({ cmd: "status", config: els.config.value.trim(), run: els.run.value.trim(), use_wrapper: false });
       });
-
       $("btnStop").addEventListener("click", async () => {
         await fetch("/api/stop", { method: "POST" });
         await pollLogsOnce();
       });
-
       $("btnClearLogs").addEventListener("click", async () => {
         await fetch("/api/clear", { method: "POST" });
         $("logBox").textContent = "";
@@ -1711,12 +2684,10 @@
         renderResultCard(null);
         await pollLogsOnce();
       });
-
       $("btnCopy").addEventListener("click", async () => {
-        const text = $("cmdPreview").textContent;
         const btn = $("btnCopy");
         try {
-          await navigator.clipboard.writeText(text);
+          await navigator.clipboard.writeText($("cmdPreview").textContent);
           btn.textContent = "Copied!";
           setTimeout(() => { btn.textContent = "Copy Command"; }, 1200);
         } catch {
@@ -1724,16 +2695,201 @@
           setTimeout(() => { btn.textContent = "Copy Command"; }, 1200);
         }
       });
-
       $("btnReloadConfig").addEventListener("click", () => {
         loadMeta(els.config.value.trim());
+        loadYouTubeStatus(true);
       });
-
       $("btnReset").addEventListener("click", resetForm);
 
-      // Initial load
+      // YouTube connection handlers
+      let ytPopupTimer = null;
+
+      window.addEventListener("message", (ev) => {
+        if (ev.origin !== window.location.origin) return;
+        if (ev.data && ev.data.type === "yt_oauth_done") {
+          $("ytAuthFallback").classList.add("hidden");
+          loadYouTubeStatus(true);
+          if (ev.data.ok) {
+            showYtMessage("YouTube account connected and verified.", false);
+          } else if (ev.data.error) {
+            showYtMessage(ev.data.error, true);
+          }
+        }
+      });
+
+      $("ytHeaderPill").addEventListener("click", () => {
+        const d = $("youtubeDrawer");
+        d.open = true;
+        d.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+
+      $("f-yt-file").addEventListener("change", (ev) => {
+        const file = ev.target.files && ev.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          $("yt-secrets-json").value = String(reader.result || "");
+        };
+        reader.readAsText(file);
+      });
+
+      $("btnYtCopyRedirect").addEventListener("click", async () => {
+        const btn = $("btnYtCopyRedirect");
+        try {
+          await navigator.clipboard.writeText($("ytRedirectUri").value);
+          btn.textContent = "Copied!";
+          setTimeout(() => { btn.textContent = "Copy URI"; }, 1200);
+        } catch {
+          btn.textContent = "Copy failed";
+          setTimeout(() => { btn.textContent = "Copy URI"; }, 1200);
+        }
+      });
+
+      $("btnYtSaveCreds").addEventListener("click", async () => {
+        showYtMessage("", false);
+        try {
+          const res = await fetch("/api/youtube/credentials", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              config: els.config.value.trim(),
+              client_id: $("yt-client-id").value.trim(),
+              client_secret: $("yt-client-secret").value.trim(),
+              client_secrets_json: $("yt-secrets-json").value.trim(),
+            }),
+          });
+          const data = await res.json();
+          if (!res.ok || !data.ok) {
+            showYtMessage(data.error || "Failed to save credentials", true);
+            return;
+          }
+          $("yt-secrets-json").value = "";
+          $("yt-client-secret").value = "";
+          $("ytCredsSavedNote").textContent = "Credentials saved! Now click Connect Channel (OAuth).";
+          renderYouTubeStatus(data);
+          showYtMessage("Credentials saved. Click Connect Channel (OAuth).", false);
+        } catch (e) {
+          showYtMessage(String(e), true);
+        }
+      });
+
+      $("btnYtConnect").addEventListener("click", async () => {
+        showYtMessage("", false);
+        $("ytAuthFallback").classList.add("hidden");
+        const popup = window.open("about:blank", "yt_oauth_popup", "width=560,height=720");
+        try {
+          const res = await fetch("/api/youtube/auth/start", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ config: els.config.value.trim() }),
+          });
+          const data = await res.json();
+          if (!res.ok || !data.ok) {
+            if (popup && !popup.closed) popup.close();
+            showYtMessage(data.error || "Failed to start OAuth", true);
+            return;
+          }
+          if (popup && !popup.closed) {
+            popup.location.href = data.auth_url;
+            if (ytPopupTimer) clearInterval(ytPopupTimer);
+            ytPopupTimer = setInterval(() => {
+              if (popup.closed) {
+                clearInterval(ytPopupTimer);
+                ytPopupTimer = null;
+                loadYouTubeStatus(true);
+              }
+            }, 600);
+          } else {
+            const fb = $("ytAuthFallback");
+            fb.innerHTML = `Popup blocked. <a href="${escapeHtml(data.auth_url)}" target="_blank" rel="noopener noreferrer" style="color:#fff;text-decoration:underline;">Click here to sign in with Google</a>, then click Verify Status.`;
+            fb.classList.remove("hidden");
+          }
+        } catch (e) {
+          if (popup && !popup.closed) popup.close();
+          showYtMessage(String(e), true);
+        }
+      });
+
+      $("btnYtRefresh").addEventListener("click", async () => {
+        showYtMessage("", false);
+        $("ytStatusPill").textContent = "Verifying...";
+        await loadYouTubeStatus(true);
+      });
+
+      $("btnYtDisconnect").addEventListener("click", async () => {
+        if (!window.confirm("Disconnect your YouTube account and delete the saved local token?")) return;
+        showYtMessage("", false);
+        try {
+          const res = await fetch("/api/youtube/disconnect", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ config: els.config.value.trim() }),
+          });
+          const data = await res.json();
+          if (!res.ok || !data.ok) {
+            showYtMessage(data.error || "Disconnect failed", true);
+            return;
+          }
+          renderYouTubeStatus(data);
+          showYtMessage("Channel disconnected.", false);
+        } catch (e) {
+          showYtMessage(String(e), true);
+        }
+      });
+
+      $("btnYtSaveSettings").addEventListener("click", async () => {
+        showYtMessage("", false);
+        try {
+          const settings = {
+            enabled: $("f-yt-cfg-enabled").checked,
+            privacy_status: $("f-yt-cfg-privacy").value,
+            schedule_spacing_hours: $("f-yt-cfg-spacing").value === "" ? 0 : Number($("f-yt-cfg-spacing").value),
+            category_id: $("f-yt-cfg-category").value,
+            append_shorts_hashtag: $("f-yt-cfg-append-shorts").checked,
+            include_source_credit: $("f-yt-cfg-credit").checked,
+            made_for_kids: $("f-yt-cfg-kids").checked,
+          };
+          const res = await fetch("/api/youtube/settings", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ config: els.config.value.trim(), settings }),
+          });
+          const data = await res.json();
+          if (!res.ok || !data.ok) {
+            showYtMessage(data.error || "Failed to save defaults", true);
+            return;
+          }
+          $("ytSettingsSavedNote").textContent = "Saved to config.json.";
+          setTimeout(() => { $("ytSettingsSavedNote").textContent = ""; }, 2500);
+          renderYouTubeStatus(data);
+          loadMeta(els.config.value.trim());
+        } catch (e) {
+          showYtMessage(String(e), true);
+        }
+      });
+
+      $("btnUploadRunNow").addEventListener("click", () => {
+        const p = getSharedFields();
+        p.cmd = "upload";
+        p.upload = false;
+        p.no_upload = false;
+        p.upload_dry_run = false;
+        runPayload(p);
+      });
+
+      $("btnUploadDryRun").addEventListener("click", () => {
+        const p = getSharedFields();
+        p.cmd = "upload";
+        p.upload = false;
+        p.no_upload = false;
+        p.upload_dry_run = true;
+        runPayload(p);
+      });
+
+      // Init
       (async () => {
         await loadMeta("");
+        loadYouTubeStatus(true);
         await pollLogsOnce();
         if (isRunning) startPolling();
       })();

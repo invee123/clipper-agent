@@ -33,7 +33,9 @@ You can also drive the Python program directly:
 ```bash
 venv/bin/python bin/run_daily.py check               # environment check (ffmpeg+libass, font, YuNet, whisper, llama-swap model)
 venv/bin/python bin/run_daily.py all [flags]         # every stage, resuming the unfinished run if there is one
-venv/bin/python bin/run_daily.py <stage> [flags]     # one stage: find_vod fetch pick download layout render qa deliver
+venv/bin/python bin/run_daily.py <stage> [flags]     # one stage: find_vod fetch pick download layout render qa deliver upload
+venv/bin/python bin/run_daily.py yt_auth             # authorize YouTube Shorts upload via browser OAuth 2.0
+venv/bin/python bin/run_daily.py yt_status           # print YouTube OAuth connection & live channel status
 venv/bin/python bin/run_daily.py retitle --run ID [--only 01,05]   # redo titles/hooks/descriptions (re-renders those clips)
 venv/bin/python bin/run_daily.py retrim  --run ID [--only 01,05]   # redo cut points, then titles
 venv/bin/python bin/run_daily.py status [--run ID]   # the run's state (run.json) as JSON
@@ -55,7 +57,11 @@ venv/bin/python bin/run_daily.py render_example examples/clips.json   # render-o
 | `--max-age-days N` | skip VODs uploaded more than N days ago |
 | `--clips N` / `--clips-per-hour [N]` | fixed count / `floor(VOD hours) * N` (default 1 per hour, clamped to `min_clips..max_clips`, max 6) |
 | `--layout auto\|smart\|face\|blur\|crop` | vertical layout, see section 4 (default `auto`, config key `layout`) |
-| `--force` | redo a stage; also invalidates the stages after it |
+| `--upload` / `--no-upload` | force or skip the `upload` stage during `all` (overrides `youtube.enabled`) |
+| `--privacy private\|unlisted\|public` | override `youtube.privacy_status` for this run |
+| `--schedule-hours N` | override `youtube.schedule_spacing_hours` (`0` = immediate; `> 0` sets staggered `publishAt` timestamps) |
+| `--upload-dry-run` | log the exact YouTube upload payloads without uploading or marking `upload` done |
+| `--force` | redo a stage; also invalidates the stages after it (or re-uploads already-uploaded clips in `upload`) |
 | `--mock-llm` | stub model answers (testing the plumbing without llama-swap) |
 | `--only 01,02` | `retitle`/`retrim`: limit to these clips |
 | `--output-root DIR` | override `output_root` (testing) |
@@ -94,7 +100,7 @@ retries up to `llm.retries` (3) times, feeding the validation error back to the 
 A run is a sequence of stages. Each stage reads/writes `work/<run>/run.json`, marks itself `done`, and is skipped on resume.
 
 ```
-find_vod -> fetch -> pick -> download -> layout -> render -> qa -> deliver
+find_vod -> fetch -> pick -> download -> layout -> render -> qa -> deliver -> upload (optional)
 ```
 
 | Stage | Input | What it does | Output |
@@ -107,6 +113,7 @@ find_vod -> fetch -> pick -> download -> layout -> render -> qa -> deliver
 | **render** | section files, layout, title/hook | Cuts the clip (`clips/NN.cut.mkv`) and jump-cuts dead-air silences (`jump_cut_silence`), transcribes with Whisper (`NN.words.json`), computes per-word energy (`loud` words highlighted red), generates adaptive pop-in `.ass` captions, applies `split` peak reaction punch-in zoom (`punch_in`) or `smart` motion+face tracking, masters audio (`acompressor` + `loudnorm` -14 LUFS), and encodes `1080x1920` H.264/AAC MP4. | `work/<run>/out/<title>.mp4` |
 | **qa** | rendered clips | Spec check with ffprobe (1080x1920, h264 High, yuv420p, aac 48 kHz, duration within limits, faststart, A/V length). Vision check: 3 frames (0 s, 1 s, middle) as one image to the model (hook readable? subject cut off? captions covering things? black/garbled?). On a failure it re-renders the clip once with an alternative layout. Also flags titles that name things not in the clip (see below). Spec errors block delivery; vision/title flags are recorded as issues only. | `work/<run>/qa/`, `picks[].qa` |
 | **deliver** | clips that passed the spec check | Copies the MP4s and writes `Descriptions & Hashtags.txt` to the output folder, records the video in `state/used_videos.txt`, writes `logs/<run>.summary.md`, sends a macOS notification. Stale files from a previous delivery of the same run (renamed by a re-title) are removed. | `~/Documents/Clips/<date>[ - MANUAL]/` (`output_root`) |
+| **upload** | rendered/delivered clips + YouTube OAuth token | Optional (runs during `all` only when `youtube.enabled` is true or `--upload` is passed, or standalone via `upload --run <id>`). Uploads Shorts via YouTube Data API v3 resumable upload, checkpoints `picks[].youtube` after each clip, and enforces `max_uploads_per_run`. | `picks[].youtube`, `uploaded` in `run.json` |
 
 The last line printed is `RESULT {json}` (ok, delivered_to, issues, stages_done). Exit code 2 means fewer clips than planned (still delivered).
 
@@ -212,6 +219,7 @@ work/<run>/          one folder per run id (<date>, <date>-2, <date>-manual, ...
 | `render` | `encoder` (`libx264`/`videotoolbox`), `crf`, `sharpen_small_cam`, `hook_bar_h`, `hook_seconds`, `blur_sigma`, `blur_dim` |
 | `qa` | `use_vision`, `rerender_on_fail` |
 | `deliver_batch_size` | 0 = all clips in the date folder; N = `Batch 1`, `Batch 2`, ... folders |
+| `youtube` | Direct YouTube Shorts settings (`enabled`, `client_secrets_path`, `token_path`, `privacy_status`, `category_id`, `made_for_kids`, `append_shorts_hashtag`, `include_source_credit`, `schedule_spacing_hours`, `schedule_delay_minutes`, `notify_subscribers`, `default_language`, `max_uploads_per_run`) |
 | `notify` | macOS notification when a run ends |
 
 Keys starting with `_` are comments.

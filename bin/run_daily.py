@@ -4,14 +4,17 @@
   run_daily.py check                 environment check (ffmpeg, fonts, YuNet, llama-swap, model)
   run_daily.py all                   run every stage, resuming today's unfinished run if there is one
   run_daily.py <stage>               run one stage on the current run
-        stages: find_vod fetch pick download layout render qa deliver
+        stages: find_vod fetch pick download layout render qa deliver upload
+  run_daily.py yt_auth               authorize YouTube Shorts upload via OAuth 2.0
+  run_daily.py yt_status             check YouTube OAuth connection & channel status
   run_daily.py status                print the current run's state as JSON
   run_daily.py render_example FILE   render a hand-made clips.json (render-only smoke test)
 
 Options: --run RUN_ID (e.g. 2026-11-20 or 2026-11-20-2), --new (start a fresh same-day run),
          --mock-llm (no llama-swap: stub replies, for testing), --clips N (fixed count), --clips-per-hour [N] (floor(VOD hours) * N, default 2),
          --manual (on-demand run, saves to "<date> - MANUAL"), --streamer NAME|@handle|URL, --topic NAME|any (optional; otherwise inferred from the video), --keywords a,b, --vod VIDEO_ID (force a source video), --creator kai|peanut (force creator), --force (redo stage),
-         --layout auto|face|blur|crop (vertical layout; auto = split/avatar for cam overlays, face for streams with a face cam, blur otherwise)
+         --layout auto|face|blur|crop (vertical layout; auto = split/avatar for cam overlays, face for streams with a face cam, blur otherwise),
+         --upload / --no-upload, --privacy private|unlisted|public, --schedule-hours N, --upload-dry-run
 
 The LLM is only used for judgment calls (moment picking, titles, facecam box, QA) and must answer
 in strict JSON; everything else is deterministic code. Final stdout line: RESULT {json}.
@@ -20,9 +23,10 @@ import argparse, datetime as dt, difflib, glob, json, os, re, shutil, subprocess
 
 BIN = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BIN)
-import llm as llmmod  # noqa: E402
-import render as R    # noqa: E402
-import signals        # noqa: E402
+import llm as llmmod           # noqa: E402
+import render as R             # noqa: E402
+import signals                 # noqa: E402
+import youtube_upload as YT    # noqa: E402
 
 ROOT = os.path.dirname(BIN)
 os.environ.setdefault("OPENCV_LOG_LEVEL", "ERROR")
@@ -30,7 +34,7 @@ for p in ("/opt/homebrew/bin", "/usr/local/bin"):
     if os.path.isdir(p) and p not in os.environ.get("PATH", ""):
         os.environ["PATH"] = p + ":" + os.environ.get("PATH", "")
 
-STAGES = ["find_vod", "fetch", "pick", "download", "layout", "render", "qa", "deliver"]
+STAGES = ["find_vod", "fetch", "pick", "download", "layout", "render", "qa", "deliver", "upload"]
 FORBIDDEN = r'[/\\:*?"<>|]'
 
 
@@ -189,7 +193,7 @@ class Ctx:
     def __init__(self, cfg, args):
         self.cfg = cfg; self.args = args
         self.root = cfg["work_root"]
-        readonly = getattr(args, "cmd", None) in ("check", "status")
+        readonly = getattr(args, "cmd", None) in ("check", "status", "yt_auth", "yt_status")
         if not readonly:
             for d in ("state", "logs", "work", "models"):
                 os.makedirs(f"{self.root}/{d}", exist_ok=True)
@@ -564,12 +568,10 @@ def creator_order(ctx):
     cfg = ctx.cfg; keys = [c["key"] for c in cfg["creators"]]
     if ctx.args.creator:
         first = ctx.args.creator
-    else:
-        last = next((r["kind"] for r in reversed(read_used(ctx)) if r["kind"] in keys), None)
-        first = keys[(keys.index(last) + 1) % len(keys)] if last else cfg.get("first_creator", keys[0])
-    if (ctx.run.get("overrides") or {}).get("streamer"):
-        return [first]  # a requested streamer means only that streamer
-    return [first] + [k for k in keys if k != first]
+        if (ctx.run.get("overrides") or {}).get("streamer"):
+            return [first]  # a requested streamer means only that streamer
+        return [first] + [k for k in keys if k != first]
+    return keys
 
 
 def flat_list(ctx, url, depth):
@@ -650,6 +652,32 @@ def extract_vod_id(val):
     return m.group(1) if m else s
 
 
+def match_creator_from_meta(meta, cfg):
+    """Match a video's yt-dlp metadata to a configured creator key, if any."""
+    if not meta:
+        return None
+    hand = lambda u: (re.search(r"/@([^/?#]+)", u or "") or re.search(r"^@(.+)$", (u or "").strip()))
+    cand_slugs = set()
+    cand_handles = set()
+    for field in ("channel", "uploader", "uploader_id"):
+        val = (meta.get(field) or "").strip()
+        if val:
+            cand_slugs.add(_slug(val))
+            m = hand(val)
+            if m:
+                cand_handles.add(m.group(1).lower())
+    for field in ("channel_url", "uploader_url"):
+        m = hand(meta.get(field))
+        if m:
+            cand_handles.add(m.group(1).lower())
+    for c in cfg.get("creators") or []:
+        c_slugs = {_slug(c.get("key")), _slug(c.get("name")), _slug(c.get("search_name"))} - {"custom"}
+        c_handles = {hand(ch).group(1).lower() for ch in (c.get("channels") or []) if hand(ch)}
+        if (cand_handles & c_handles) or (cand_slugs & c_slugs):
+            return c.get("key")
+    return None
+
+
 def st_find_vod(ctx):
     cfg = ctx.cfg
     used_ids = {r["id"] for r in read_used(ctx)}
@@ -658,7 +686,7 @@ def st_find_vod(ctx):
         meta = full_meta(ctx, vid) or {}
         ctx.run["vod"] = {"id": vid, "title": meta.get("title"), "url": f"https://www.youtube.com/watch?v={vid}",
                           "duration": meta.get("duration"), "channel": meta.get("channel")}
-        ctx.run["creator"] = ctx.args.creator or "other"
+        ctx.run["creator"] = ctx.args.creator or match_creator_from_meta(meta, cfg) or "other"
         return
     order = creator_order(ctx)
     ctx.log("creator order:", order)
@@ -2102,7 +2130,7 @@ def st_deliver(ctx):
         with open(ctx.used_path, "a") as f:
             kind = ctx.run.get('creator', 'other')
             if ctx.run.get("manual"):
-                kind = f"manual-{kind}"  # VOD counts as used, but the daily creator alternation ignores it
+                kind = f"manual-{kind}"  # tag manual runs in used_videos.txt
             f.write(f"{v['id']} {kind} {ctx.run['date']}\n")
     summ = [f"# Clips {ctx.run_id}", f"Folder: {od}", f"Source VOD: {v['url']} ({v.get('title')})", f"Clips: {len(good)}" + (f" in {ctx.run['batches']} batch folders of {bs}" if ctx.run.get("batches") else "")]
     summ += [f"- {p['title']}" for p in good]
@@ -2112,6 +2140,124 @@ def st_deliver(ctx):
     ctx.log("\n".join(summ))
     if ctx.cfg.get("notify", True):
         notify("Clips ready", f"{len(good)} clips in {od}")
+
+
+# ----------------------------------------------------------------------------- stage: upload (YouTube Shorts)
+def _clip_mp4_path(ctx, pick):
+    """Locate rendered MP4 for a pick in work/out or delivered output folder."""
+    r_out = (pick.get("render") or {}).get("out")
+    if r_out and os.path.exists(r_out):
+        return r_out
+    delivered_to = ctx.run.get("delivered_to")
+    title = pick.get("title")
+    if delivered_to and title and os.path.isdir(delivered_to):
+        direct = os.path.join(delivered_to, f"{title}.mp4")
+        if os.path.exists(direct):
+            return direct
+        for root, _, files in os.walk(delivered_to):
+            if f"{title}.mp4" in files:
+                return os.path.join(root, f"{title}.mp4")
+    return None
+
+
+def st_upload(ctx):
+    picks = ctx.run.get("picks") or []
+    eligible = []
+    for p in picks:
+        if not p.get("render") or p.get("qa", {}).get("spec_errors"):
+            continue
+        mp4 = _clip_mp4_path(ctx, p)
+        if mp4:
+            eligible.append((p, mp4))
+    if not eligible:
+        raise RuntimeError("NOTHING_TO_UPLOAD: no rendered clip passed spec checks")
+
+    eligible.sort(key=lambda item: int(item[0]["n"]) if str(item[0].get("n", "")).isdigit() else 0)
+    only_raw = getattr(ctx.args, "only", None)
+    only = set(x.strip().zfill(2) for x in only_raw.split(",") if x.strip()) if only_raw else None
+    targets = [(p, m) for p, m in eligible if not only or str(p.get("n", "")).zfill(2) in only]
+    if not targets:
+        raise RuntimeError(f"NOTHING_TO_UPLOAD: no eligible clips matched --only {only_raw}")
+
+    yt_cfg = YT.resolve_youtube_cfg(ctx.cfg, ctx.root)
+    privacy_override = getattr(ctx.args, "privacy", None)
+    sched_arg = getattr(ctx.args, "schedule_hours", None)
+    spacing_hours = float(sched_arg) if sched_arg is not None else float(yt_cfg.get("schedule_spacing_hours") or 0)
+    force = bool(getattr(ctx.args, "force", False))
+    dry_run = bool(getattr(ctx.args, "upload_dry_run", False))
+
+    pending = [(p, m) for p, m in targets if force or not (p.get("youtube") or {}).get("video_id")]
+    if not pending:
+        ctx.log("  all matching clips already uploaded to YouTube (use --force to re-upload)")
+        ctx.run["uploaded"] = [p["youtube"] for p, _ in eligible if (p.get("youtube") or {}).get("video_id")]
+        ctx.save()
+        return not any(not (p.get("youtube") or {}).get("video_id") for p, _ in eligible)
+
+    max_per_run = int(yt_cfg.get("max_uploads_per_run") or 6)
+    partial = False
+    if len(pending) > max_per_run:
+        ctx.log(
+            f"  capping upload batch to {max_per_run} of {len(pending)} clips "
+            f"(youtube.max_uploads_per_run={max_per_run}; re-run `upload --run {ctx.run_id}` for the rest)"
+        )
+        pending = pending[:max_per_run]
+        partial = True
+
+    sched_times = YT.compute_schedule_times(
+        len(pending),
+        spacing_hours,
+        delay_minutes=yt_cfg.get("schedule_delay_minutes", 30),
+    )
+    vod_info = ctx.run.get("vod")
+
+    if dry_run:
+        ctx.log(f"  upload dry-run ({len(pending)} clip(s); no API calls will be made):")
+        for (p, mp4), pub_at in zip(pending, sched_times):
+            body, notify_subs = YT.build_video_metadata(
+                p, yt_cfg, vod_info=vod_info, publish_at=pub_at, privacy_override=privacy_override
+            )
+            snip, st = body["snippet"], body["status"]
+            mb = os.path.getsize(mp4) / (1024 * 1024)
+            sched_str = f" publishAt={st['publishAt']}" if st.get("publishAt") else ""
+            ctx.log(
+                f"    [{p.get('n', '?')}] {os.path.basename(mp4)} ({mb:.1f} MB) -> "
+                f"title={snip['title']!r} privacy={st['privacyStatus']}{sched_str} "
+                f"tags={len(snip.get('tags') or [])} notify={notify_subs}"
+            )
+        return False
+
+    access_token, _ = YT.get_valid_access_token(yt_cfg["client_secrets_path"], yt_cfg["token_path"])
+    uploaded_now = []
+    for (p, mp4), pub_at in zip(pending, sched_times):
+        body, notify_subs = YT.build_video_metadata(
+            p, yt_cfg, vod_info=vod_info, publish_at=pub_at, privacy_override=privacy_override
+        )
+        mb = os.path.getsize(mp4) / (1024 * 1024)
+        sched_note = f" (scheduled {pub_at})" if pub_at else ""
+        ctx.log(
+            f"  uploading clip {p.get('n', '?')} ({mb:.1f} MB, {body['status']['privacyStatus']}{sched_note}): "
+            f"{body['snippet']['title']!r}"
+        )
+        try:
+            res = YT.upload_video(access_token, mp4, body, notify_subscribers=notify_subs, log=ctx.log)
+        except YT.YouTubeQuotaError as e:
+            ctx.log(f"  QUOTA LIMIT: {e}")
+            ctx.issue(f"YouTube upload quota reached after {len(uploaded_now)} upload(s): {e}")
+            ctx.run["uploaded"] = [x["youtube"] for x, _ in eligible if (x.get("youtube") or {}).get("video_id")]
+            ctx.save()
+            raise
+
+        p["youtube"] = res
+        uploaded_now.append(res)
+        ctx.run["uploaded"] = [x["youtube"] for x, _ in eligible if (x.get("youtube") or {}).get("video_id")]
+        ctx.save()
+        ctx.log(f"  uploaded clip {p.get('n', '?')} -> {res['url']} (Studio: {res['studio_url']})")
+
+    if ctx.cfg.get("notify", True) and uploaded_now:
+        notify("YouTube Shorts uploaded", f"Uploaded {len(uploaded_now)} Short(s) for {ctx.run_id}")
+
+    still_pending = any(not (p.get("youtube") or {}).get("video_id") for p, _ in eligible)
+    return not (partial or still_pending)
 
 
 # ----------------------------------------------------------------------------- check / example
@@ -2145,6 +2291,17 @@ def cmd_check(ctx):
     print(f"whisper : {wb or 'MISSING'}"); ok &= bool(wb)
     if not ctx.args.mock_llm:
         good, msg, ids = llmmod.check_server(ctx.cfg["llm"]); print(f"llama-swap: {msg}"); ok &= good
+    yt_st = YT.get_connection_status(ctx.cfg, ctx.root, verify_live=True)
+    if yt_st["connected"] and yt_st.get("channel"):
+        ch = yt_st["channel"]
+        handle = ch.get("custom_url") or ch.get("id")
+        print(f"youtube : ok ({ch.get('title')} / {handle}, auto_upload={'on' if yt_st['enabled'] else 'off'})")
+    elif yt_st["enabled"]:
+        print(f"youtube : NOT CONNECTED ({yt_st.get('error') or 'missing OAuth credentials/token'})")
+        ok = False
+    else:
+        detail = yt_st.get("error") or ("credentials saved, sign-in needed" if yt_st["has_client_secrets"] else "not configured (optional)")
+        print(f"youtube : {detail} (auto_upload=off)")
     print(f"output  : {ctx.cfg['output_root']}")
     return ok
 
@@ -2188,8 +2345,9 @@ def cmd_render_example(ctx, path):
 
 # ----------------------------------------------------------------------------- main
 FUNCS = {"find_vod": st_find_vod, "fetch": st_fetch, "pick": st_pick, "download": st_download, "layout": st_layout,
-         "render": st_render, "qa": st_qa, "deliver": st_deliver}
-PREREQ = {"fetch": "vod", "pick": "fetch", "download": "picks", "layout": "picks", "render": "picks", "qa": "picks", "deliver": "picks"}
+         "render": st_render, "qa": st_qa, "deliver": st_deliver, "upload": st_upload}
+PREREQ = {"fetch": "vod", "pick": "fetch", "download": "picks", "layout": "picks", "render": "picks", "qa": "picks",
+          "deliver": "picks", "upload": "picks"}
 
 
 def run_stage(ctx, name):
@@ -2202,8 +2360,10 @@ def run_stage(ctx, name):
         ensure_topic(ctx)
     ctx.log(f"== {name} ({ctx.run_id})")
     t0 = time.time()
-    FUNCS[name](ctx)
-    ctx.run["stages"][name] = "done"; ctx.save()
+    res = FUNCS[name](ctx)
+    if res is not False:
+        ctx.run["stages"][name] = "done"
+    ctx.save()
     ctx.log(f"== {name} done in {time.time() - t0:.0f}s")
 
 
@@ -2216,7 +2376,7 @@ def reset_after(ctx, name):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["check", "all", "status", "render_example", "retitle", "retrim"] + STAGES)
+    ap.add_argument("cmd", choices=["check", "all", "status", "render_example", "retitle", "retrim", "yt_auth", "yt_status"] + STAGES)
     ap.add_argument("file", nargs="?")
     ap.add_argument("--config", default=os.path.join(ROOT, "config.json"))
     ap.add_argument("--run"); ap.add_argument("--new", action="store_true")
@@ -2226,7 +2386,7 @@ def main():
     ap.add_argument("--vod"); ap.add_argument("--creator"); ap.add_argument("--force", action="store_true")
     ap.add_argument("--sections", help="render_example: folder with the section .mkv files"); ap.add_argument("--only")
     ap.add_argument("--manual", action="store_true",
-                    help="on-demand run outside the schedule: saves to '<date> - MANUAL', own run id, doesn't change daily creator alternation")
+                    help="on-demand run outside the schedule: saves to '<date> - MANUAL' with its own run id")
     ap.add_argument("--streamer", nargs="+", help="any streamer: configured key/name, @handle, channel URL, or name")
     ap.add_argument("--topic", nargs="+", help="optional subject (a name, a topic_presets key, or 'any'). If omitted, the topic and hashtags are inferred from the video after fetch")
     ap.add_argument("--keywords", nargs="+", help="comma-separated title keywords for --topic (default: the topic name)")
@@ -2237,6 +2397,11 @@ def main():
     ap.add_argument("--layout", choices=list(LAYOUT_MODES),
                     help="vertical layout: auto (default; cam overlay -> split/avatar, stream with a face cam -> face, otherwise smart), "
                          "smart (motion+face tracking crop), face (face-tracking crop), blur (full video centred on a blurred copy), crop (plain centre crop). Config key: layout")
+    ap.add_argument("--upload", action="store_true", help="upload finished clips to YouTube Shorts during `all` (even if youtube.enabled is false)")
+    ap.add_argument("--no-upload", action="store_true", help="skip YouTube upload during `all` (even if youtube.enabled is true)")
+    ap.add_argument("--privacy", choices=list(YT.PRIVACY_MODES), default=None, help="override YouTube upload privacy status (private|unlisted|public)")
+    ap.add_argument("--schedule-hours", type=float, default=None, help="override YouTube publishAt spacing in hours (0 = immediate)")
+    ap.add_argument("--upload-dry-run", action="store_true", help="preview YouTube upload metadata without uploading")
     ap.add_argument("--output-root", help="override config output_root (testing)")
     a = ap.parse_args()
     for k in ("streamer", "topic", "keywords"):  # allow unquoted multi-word values: --topic gta 6
@@ -2248,7 +2413,7 @@ def main():
     if (a.streamer or a.topic or a.keywords or a.any_length or a.min_minutes is not None) and not a.run:
         a.manual = True  # a custom streamer/topic is always an on-demand run
     ctx = Ctx(cfg, a)
-    if a.cmd not in ("check", "status") and (
+    if a.cmd not in ("check", "status", "yt_auth", "yt_status") and (
             a.streamer or a.topic or a.keywords or a.layout or a.any_length or a.min_minutes is not None or a.max_age_days is not None or ctx.run.get("overrides")):
         apply_overrides(ctx)
     result = {"run_id": ctx.run_id, "ok": False}
@@ -2256,6 +2421,15 @@ def main():
     try:
         if a.cmd == "check":
             result["ok"] = cmd_check(ctx); code = 0 if result["ok"] else 1
+        elif a.cmd == "yt_auth":
+            yt_cfg = YT.resolve_youtube_cfg(cfg, ctx.root)
+            os.makedirs(os.path.join(ctx.root, "state"), exist_ok=True)
+            channel = YT.run_cli_oauth_flow(yt_cfg["client_secrets_path"], yt_cfg["token_path"], open_browser=True)
+            result["ok"] = True; result["channel"] = channel; code = 0
+        elif a.cmd == "yt_status":
+            yt_st = YT.get_connection_status(cfg, ctx.root, verify_live=True)
+            print(json.dumps(yt_st, indent=2))
+            result["ok"] = True; result["youtube"] = yt_st; code = 0
         elif a.cmd == "retrim":
             # re-trim cuts to complete beats, then retitle; afterwards re-run layout/render/qa/deliver (or `all`)
             if not ctx.run.get("picks") or not ctx.run.get("fetch"):
@@ -2290,6 +2464,13 @@ def main():
                     for s in STAGES:
                         if ctx.run["stages"].get(s) == "done" and not a.force:
                             continue
+                        if s == "upload":
+                            want_upload = (bool((ctx.cfg.get("youtube") or {}).get("enabled")) or a.upload) and not a.no_upload
+                            if a.mock_llm and not a.upload_dry_run:
+                                want_upload = False
+                            if not want_upload:
+                                ctx.log("== upload skipped (youtube.enabled is false; enable in config.json or pass --upload)")
+                                continue
                         run_stage(ctx, s)
                     break
                 except RuntimeError as e:
@@ -2309,8 +2490,10 @@ def main():
             run_stage(ctx, a.cmd); result["ok"] = True
         if a.cmd in STAGES + ["all"]:
             picks = ctx.run.get("picks") or []
+            yt_urls = [p["youtube"]["url"] for p in picks if (p.get("youtube") or {}).get("url")]
             result.update({"vod": (ctx.run.get("vod") or {}).get("url"), "creator": ctx.run.get("creator"),
                            "clips_planned": len(picks), "clips_rendered": sum(1 for p in picks if p.get("render")),
+                           "clips_uploaded": len(yt_urls), "youtube_urls": yt_urls,
                            "delivered_to": ctx.run.get("delivered_to"), "issues": ctx.run["issues"],
                            "stages_done": [s for s in STAGES if ctx.run["stages"].get(s) == "done"]})
             n_ok = len(ctx.run.get("delivered") or [])

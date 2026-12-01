@@ -10,6 +10,8 @@ import errno
 import glob
 import json
 import os
+import re
+import secrets
 import shlex
 import signal
 import subprocess
@@ -22,13 +24,23 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 BIN = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(BIN)
+if BIN not in sys.path:
+    sys.path.insert(0, BIN)
+import llm as llmmod  # noqa: E402
+import youtube_upload as YT  # noqa: E402
+
 DEFAULT_CONFIG = os.path.join(ROOT, "config.json")
 HTML_PATH = os.path.join(BIN, "gui.html")
 
-STAGES = ["find_vod", "fetch", "pick", "download", "layout", "render", "qa", "deliver"]
-COMMANDS = ["all", "check", "status", "render_example", "retitle", "retrim"] + STAGES
+STAGES = ["find_vod", "fetch", "pick", "download", "layout", "render", "qa", "deliver", "upload"]
+COMMANDS = ["all", "check", "status", "render_example", "retitle", "retrim", "yt_auth", "yt_status"] + STAGES
 LAYOUT_MODES = ["auto", "smart", "face", "blur", "crop"]
+PRIVACY_MODES = list(YT.PRIVACY_MODES)
 MAX_LOG_LINES = 15000
+
+OAUTH_LOCK = threading.Lock()
+OAUTH_PENDING = {}
+OAUTH_TTL_S = 600
 
 
 def _resolve_path(raw_path, default_path=None):
@@ -42,35 +54,8 @@ def _resolve_path(raw_path, default_path=None):
     return os.path.abspath(expanded)
 
 
-def _compute_next_creator(work_root, creators, first_creator):
-    """Compute next daily creator matching bin/run_daily.py alternation logic."""
-    keys = [c.get("key") for c in creators if c.get("key")]
-    if not keys:
-        return first_creator or ""
-    used_path = os.path.join(work_root, "state", "used_videos.txt")
-    kinds = []
-    if os.path.exists(used_path):
-        try:
-            with open(used_path, "r", encoding="utf-8", errors="replace") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line or line.startswith("#"):
-                        continue
-                    parts = line.split()
-                    if len(parts) > 1:
-                        kinds.append(parts[1])
-        except OSError:
-            pass
-    last = next((k for k in reversed(kinds) if k in keys), None)
-    if last is not None:
-        return keys[(keys.index(last) + 1) % len(keys)]
-    if first_creator in keys:
-        return first_creator
-    return keys[0]
-
-
-def load_meta(config_path_raw=None):
-    """Load config.json defaults, creators, presets, recent runs, and examples."""
+def _load_cfg_and_roots(config_path_raw=None):
+    """Load config JSON and resolve work_root and output_root."""
     config_path = _resolve_path(config_path_raw, DEFAULT_CONFIG)
     cfg = {}
     config_error = None
@@ -91,6 +76,12 @@ def load_meta(config_path_raw=None):
     work_root = _resolve_path(work_root_raw, os.path.dirname(config_path))
     output_root_raw = cfg.get("output_root") or "~/Documents/Clips"
     output_root = _resolve_path(output_root_raw)
+    return config_path, cfg, work_root, output_root_raw, output_root, config_error
+
+
+def load_meta(config_path_raw=None):
+    """Load config.json defaults, creators, presets, recent runs, and examples."""
+    config_path, cfg, work_root, output_root_raw, output_root, config_error = _load_cfg_and_roots(config_path_raw)
 
     creators = []
     for c in cfg.get("creators") or []:
@@ -101,9 +92,6 @@ def load_meta(config_path_raw=None):
                 "facecam": str(c.get("facecam") or "real"),
                 "channels": list(c.get("channels") or []),
             })
-
-    first_creator = cfg.get("first_creator") or (creators[0]["key"] if creators else "")
-    next_creator = _compute_next_creator(work_root, creators, first_creator)
 
     topic_presets = []
     raw_presets = cfg.get("topic_presets") or {}
@@ -144,8 +132,6 @@ def load_meta(config_path_raw=None):
         "min_vod_minutes": round(min_vod_s_num / 60.0, 2),
         "max_vod_age_days": cfg.get("max_vod_age_days", None),
         "topic": cfg.get("topic"),
-        "first_creator": first_creator,
-        "next_creator": next_creator,
         "clip_min_s": cfg.get("clip_min_s", 12),
         "clip_max_s": cfg.get("clip_max_s", 45),
         "clip_target_s": cfg.get("clip_target_s", 28),
@@ -153,6 +139,7 @@ def load_meta(config_path_raw=None):
         "notify": cfg.get("notify", True),
         "llm_model": llm_cfg.get("model", ""),
         "llm_base_url": llm_cfg.get("base_url", ""),
+        "youtube": YT.safe_settings_view(YT.resolve_youtube_cfg(cfg, work_root)),
     }
 
     runs = []
@@ -173,6 +160,11 @@ def load_meta(config_path_raw=None):
             stages = rj.get("stages") if isinstance(rj.get("stages"), dict) else {}
             stages_done = [s for s in STAGES if stages.get(s) == "done"]
             delivered = rj.get("delivered")
+            picks = rj.get("picks") if isinstance(rj.get("picks"), list) else []
+            rendered_count = sum(1 for p in picks if isinstance(p, dict) and p.get("render"))
+            uploaded_count = sum(
+                1 for p in picks if isinstance(p, dict) and (p.get("youtube") or {}).get("video_id")
+            )
             runs.append({
                 "run_id": rj.get("run_id") or os.path.basename(os.path.dirname(rp)),
                 "manual": bool(rj.get("manual")),
@@ -182,6 +174,8 @@ def load_meta(config_path_raw=None):
                 "stages_done": stages_done,
                 "total_stages": len(STAGES),
                 "delivered_count": len(delivered) if isinstance(delivered, list) else 0,
+                "rendered_count": rendered_count,
+                "uploaded_count": uploaded_count,
             })
         except Exception:
             continue
@@ -197,6 +191,7 @@ def load_meta(config_path_raw=None):
         "commands": COMMANDS,
         "stages": STAGES,
         "layout_modes": LAYOUT_MODES,
+        "privacy_modes": PRIVACY_MODES,
         "creators": creators,
         "topic_presets": topic_presets,
         "fallback_streamers": fallback_streamers,
@@ -282,7 +277,7 @@ def build_command(payload):
     if streamer_val:
         args.extend(["--streamer", streamer_val])
 
-    vod_val = str(payload.get("vod") or "").strip()
+    vod_val = extract_vod_id(str(payload.get("vod") or "").strip())
     if vod_val:
         args.extend(["--vod", vod_val])
 
@@ -354,6 +349,30 @@ def build_command(payload):
     if bool(payload.get("mock_llm")):
         args.append("--mock-llm")
 
+    want_upload = bool(payload.get("upload"))
+    want_no_upload = bool(payload.get("no_upload"))
+    if want_upload:
+        args.append("--upload")
+    if want_no_upload:
+        args.append("--no-upload")
+    if want_upload and want_no_upload:
+        warnings.append("--no-upload overrides --upload.")
+
+    privacy_val = str(payload.get("privacy") or "").strip().lower()
+    if privacy_val:
+        if privacy_val not in PRIVACY_MODES:
+            raise ValueError(f"Invalid privacy '{privacy_val}'. Must be one of: {', '.join(PRIVACY_MODES)}")
+        args.extend(["--privacy", privacy_val])
+
+    sched_raw = payload.get("schedule_hours")
+    if sched_raw is not None and str(sched_raw).strip() != "":
+        sh = _parse_non_negative_float(sched_raw, "--schedule-hours")
+        sh_str = str(int(sh)) if sh.is_integer() else str(sh)
+        args.extend(["--schedule-hours", sh_str])
+
+    if bool(payload.get("upload_dry_run")):
+        args.append("--upload-dry-run")
+
     output_root_val = str(payload.get("output_root") or "").strip()
     if output_root_val:
         args.extend(["--output-root", output_root_val])
@@ -377,6 +396,393 @@ def build_command(payload):
         display_cmd = f"{py_disp} bin/run_daily.py {quoted_args}"
 
     return argv, display_cmd, warnings
+
+
+def extract_vod_id(val):
+    """Extract an 11-char YouTube video ID from a URL or pass through a raw ID."""
+    s = (val or "").strip()
+    if not s:
+        return ""
+    m = re.search(r"(?:[?&]v=|youtu\.be/|/(?:live|shorts|embed)/)([A-Za-z0-9_-]{11})", s)
+    return m.group(1) if m else s
+
+
+def _slug(text):
+    return re.sub(r"[^a-z0-9]+", "", (text or "").lower()) or "custom"
+
+
+def _match_creator(channel, uploader_id, channel_url, creators):
+    """Match yt-dlp channel/uploader fields against configured creators."""
+    hand = lambda u: (re.search(r"/@([^/?#]+)", u or "") or re.search(r"^@(.+)$", (u or "").strip()))
+    cand_slugs = set()
+    cand_handles = set()
+    for val in (channel, uploader_id):
+        s = (val or "").strip()
+        if s:
+            cand_slugs.add(_slug(s))
+            m = hand(s)
+            if m:
+                cand_handles.add(m.group(1).lower())
+    m_url = hand(channel_url)
+    if m_url:
+        cand_handles.add(m_url.group(1).lower())
+    for c in creators or []:
+        c_slugs = {_slug(c.get("key")), _slug(c.get("name")), _slug(c.get("search_name"))} - {"custom"}
+        c_handles = {hand(ch).group(1).lower() for ch in (c.get("channels") or []) if hand(ch)}
+        if (cand_handles & c_handles) or (cand_slugs & c_slugs):
+            return c.get("key")
+    return None
+
+
+def _format_duration(secs):
+    """Format duration seconds as H:MM:SS or M:SS."""
+    if secs is None:
+        return ""
+    try:
+        total = int(float(secs))
+    except (TypeError, ValueError):
+        return ""
+    if total < 0:
+        return ""
+    h, rem = divmod(total, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def _read_used_ids(work_root):
+    """Return set of video IDs recorded in <work_root>/state/used_videos.txt."""
+    used = set()
+    used_path = os.path.join(work_root, "state", "used_videos.txt")
+    if os.path.exists(used_path):
+        try:
+            with open(used_path, "r", encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line or line.startswith("#"):
+                        continue
+                    used.add(line.split()[0])
+        except OSError:
+            pass
+    return used
+
+
+def _yt_search(cfg, query_or_url, limit=8):
+    """Run a quick flat yt-dlp search or channel tab listing."""
+    y = cfg.get("ytdlp") if isinstance(cfg.get("ytdlp"), dict) else {}
+    target = query_or_url if re.match(r"^(?:https?://|ytsearch\d*:)", query_or_url) else f"ytsearch{limit}:{query_or_url}"
+    cmd = ["yt-dlp", "--no-warnings", "--ignore-config"]
+    if y.get("cookies_from_browser"):
+        cmd += ["--cookies-from-browser", y["cookies_from_browser"]]
+    cmd += list(y.get("extra_args") or [])
+    cmd += ["--flat-playlist", "--playlist-end", str(limit), "-J", target]
+
+    env = os.environ.copy()
+    extra_path = "/opt/homebrew/bin:/usr/local/bin"
+    cur_path = env.get("PATH", "")
+    if not cur_path.startswith(extra_path):
+        env["PATH"] = f"{extra_path}:{cur_path}" if cur_path else extra_path
+
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=45, env=env)
+    if r.returncode != 0:
+        return []
+    try:
+        return json.loads(r.stdout).get("entries") or []
+    except Exception:
+        return []
+
+
+def _heuristic_parse_intent(prompt, creators, topic_presets):
+    """Deterministic fallback intent parser when llama-swap is unavailable."""
+    low = prompt.lower()
+    creator_key = None
+    for c in creators:
+        tokens = [c.get("key"), c.get("name"), c.get("search_name")]
+        if any(t and t.lower() in low for t in tokens):
+            creator_key = c.get("key")
+            break
+    topic = None
+    for tp in topic_presets:
+        names = [tp.get("key"), tp.get("name")] + list(tp.get("keywords") or [])
+        if any(n and str(n).lower() in low for n in names):
+            topic = tp.get("key")
+            break
+    prefer_stream = bool(re.search(r"\b(stream|vod|livestream)\b", prompt, re.I))
+    clips = None
+    m_clips = re.search(r"\b(\d+)\s+clips?\b", prompt, re.I)
+    if m_clips:
+        n = int(m_clips.group(1))
+        if 1 <= n <= 50:
+            clips = n
+    return {
+        "search_query": " ".join(prompt.split()),
+        "creator_key": creator_key,
+        "topic": topic,
+        "prefer_stream": prefer_stream,
+        "clips": clips,
+        "reasoning": "Parsed locally without LLM.",
+    }
+
+
+def resolve_prompt(prompt, clips_default=6, config_path_raw=None, mock_llm=False, search_fn=None):
+    """Use local LLM + yt-dlp search to find and rank matching YouTube videos for confirmation."""
+    prompt_text = " ".join((prompt or "").split())
+    if not prompt_text:
+        raise ValueError("Please describe what you want clipped.")
+
+    try:
+        clips_def = int(clips_default)
+        if clips_def <= 0:
+            clips_def = 6
+    except (TypeError, ValueError):
+        clips_def = 6
+
+    config_path = _resolve_path(config_path_raw, DEFAULT_CONFIG)
+    cfg = {}
+    if os.path.exists(config_path):
+        with open(config_path, "r", encoding="utf-8") as f:
+            loaded = json.load(f)
+            if isinstance(loaded, dict):
+                cfg = loaded
+
+    work_root = _resolve_path(cfg.get("work_root"), os.path.dirname(config_path))
+    creators = [c for c in (cfg.get("creators") or []) if isinstance(c, dict) and c.get("key")]
+    raw_presets = cfg.get("topic_presets") if isinstance(cfg.get("topic_presets"), dict) else {}
+    topic_presets = [
+        {"key": str(k), "name": str(v.get("name") or k), "keywords": list(v.get("keywords") or [])}
+        for k, v in raw_presets.items() if isinstance(v, dict)
+    ]
+    used_ids = _read_used_ids(work_root)
+
+    llm_cfg = dict(cfg.get("llm") or {})
+    if not llm_cfg.get("base_url"):
+        llm_cfg["base_url"] = "http://127.0.0.1:8080/v1"
+    if not llm_cfg.get("model"):
+        llm_cfg["model"] = "swift-1.5-qwen3.8-27b"
+    # Keep interactive GUI resolution snappy and bounded (allow 1 retry in mock mode).
+    llm_cfg["retries"] = 2 if mock_llm else 1
+    llm_cfg["timeout_s"] = min(int(llm_cfg.get("timeout_s") or 60), 60)
+    llm_client = llmmod.LLM(llm_cfg, mock=bool(mock_llm), log=lambda *a: None)
+
+    creator_keys = {c["key"] for c in creators}
+    creator_summary = ", ".join(f"{c['key']} ({c.get('name', c['key'])})" for c in creators) or "none"
+    preset_summary = ", ".join(f"{tp['key']} ({tp['name']})" for tp in topic_presets) or "none"
+
+    intent_schema = {
+        "type": "object",
+        "properties": {
+            "search_query": {"type": "string"},
+            "creator_key": {"type": ["string", "null"]},
+            "topic": {"type": ["string", "null"]},
+            "prefer_stream": {"type": "boolean"},
+            "clips": {"type": ["integer", "null"]},
+            "reasoning": {"type": "string"},
+        },
+        "required": ["search_query", "creator_key", "topic", "prefer_stream", "clips", "reasoning"],
+        "additionalProperties": False,
+    }
+
+    def validate_intent(obj):
+        if not isinstance(obj, dict):
+            raise ValueError("intent must be an object")
+        sq = " ".join(str(obj.get("search_query") or "").split())
+        if not sq:
+            raise ValueError("search_query must be non-empty")
+        ck = obj.get("creator_key")
+        if ck is not None:
+            ck_str = str(ck).strip()
+            ck = ck_str if ck_str in creator_keys else None
+        top = obj.get("topic")
+        top = " ".join(str(top).split()) if top else None
+        ps = bool(obj.get("prefer_stream"))
+        cl = obj.get("clips")
+        if cl is not None:
+            try:
+                cl = int(cl)
+                if cl <= 0:
+                    cl = None
+            except (TypeError, ValueError):
+                cl = None
+        rs = str(obj.get("reasoning") or "").strip() or "Parsed search query."
+        return {
+            "search_query": sq,
+            "creator_key": ck,
+            "topic": top,
+            "prefer_stream": ps,
+            "clips": cl,
+            "reasoning": rs,
+        }
+
+    llm_used = True
+    llm_note = ""
+    try:
+        intent = llm_client.chat_json(
+            "gui_parse_intent",
+            (
+                "You translate a user's clip request into YouTube search parameters. "
+                "Reply with ONLY valid JSON matching the schema.\n"
+                f"Configured creators: {creator_summary}.\n"
+                f"Configured topic_presets: {preset_summary}.\n"
+                "Rules:\n"
+                "- search_query: concise YouTube search query for the exact video or stream requested.\n"
+                "- creator_key: exact key from Configured creators if the request clearly refers to one, else null.\n"
+                "- topic: matching topic_preset key or short subject phrase if specified, else null.\n"
+                "- prefer_stream: true if the user asked for a stream, VOD, or livestream; false for regular videos.\n"
+                "- clips: positive integer ONLY if the user explicitly specified how many clips to make, else null.\n"
+                "- reasoning: one short sentence explaining the query."
+            ),
+            f"User request: {prompt_text}",
+            validate_intent,
+            schema=intent_schema,
+            max_tokens=500,
+            reasoning_effort="none",
+            mock_fn=lambda: _heuristic_parse_intent(prompt_text, creators, topic_presets),
+        )
+    except Exception as e:
+        llm_used = False
+        llm_note = f"Local LLM unavailable ({e}); used keyword fallback."
+        intent = _heuristic_parse_intent(prompt_text, creators, topic_presets)
+
+    searcher = search_fn or _yt_search
+    raw_entries = list(searcher(cfg, intent["search_query"], 8) or [])
+
+    def _normalize_entries(entries):
+        out = []
+        seen = set()
+        for e in entries:
+            if not isinstance(e, dict):
+                continue
+            vid = extract_vod_id(e.get("id") or e.get("url") or "")
+            if not vid or vid in seen:
+                continue
+            ls = e.get("live_status")
+            if ls in ("is_live", "is_upcoming"):
+                continue
+            dur = e.get("duration")
+            if dur is not None:
+                try:
+                    if float(dur) < 60:
+                        continue
+                except (TypeError, ValueError):
+                    pass
+            seen.add(vid)
+            channel = e.get("channel") or e.get("uploader") or ""
+            uploader_id = e.get("uploader_id") or ""
+            channel_url = e.get("channel_url") or e.get("uploader_url") or ""
+            matched = _match_creator(channel, uploader_id, channel_url, creators)
+            out.append({
+                "id": vid,
+                "title": e.get("title") or vid,
+                "url": f"https://www.youtube.com/watch?v={vid}",
+                "channel": channel,
+                "duration": dur,
+                "duration_text": _format_duration(dur),
+                "view_count": e.get("view_count"),
+                "live_status": ls,
+                "thumbnail": f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg",
+                "used": vid in used_ids,
+                "matched_creator": matched,
+            })
+        return out
+
+    candidates = _normalize_entries(raw_entries)
+
+    if intent["creator_key"] and len(candidates) < 3:
+        matched_cfg = next((c for c in creators if c["key"] == intent["creator_key"]), None)
+        chans = (matched_cfg or {}).get("channels") or []
+        if chans:
+            tab = "/streams" if intent["prefer_stream"] else "/videos"
+            tab_entries = list(searcher(cfg, chans[0].rstrip("/") + tab, 8) or [])
+            candidates = _normalize_entries(raw_entries + tab_entries)
+
+    if not candidates:
+        return {
+            "ok": True,
+            "intent": intent,
+            "effective_clips": intent["clips"] or clips_def,
+            "pick_reason": "No matching YouTube videos found.",
+            "llm_used": llm_used,
+            "llm_note": llm_note,
+            "candidates": [],
+        }
+
+    pick_reason = "Ordered by YouTube search relevance."
+    if llm_used and len(candidates) > 1:
+        rank_schema = {
+            "type": "object",
+            "properties": {
+                "best_index": {"type": "integer"},
+                "ranked_indices": {"type": "array", "items": {"type": "integer"}},
+                "why": {"type": "string"},
+            },
+            "required": ["best_index", "ranked_indices", "why"],
+            "additionalProperties": False,
+        }
+
+        def validate_rank(obj):
+            if not isinstance(obj, dict):
+                raise ValueError("ranking must be an object")
+            n = len(candidates)
+            raw_rank = obj.get("ranked_indices") or []
+            cleaned = []
+            for idx in raw_rank:
+                if isinstance(idx, int) and 0 <= idx < n and idx not in cleaned:
+                    cleaned.append(idx)
+            bi = obj.get("best_index")
+            if isinstance(bi, int) and 0 <= bi < n:
+                if bi in cleaned:
+                    cleaned.remove(bi)
+                cleaned.insert(0, bi)
+            if not cleaned:
+                raise ValueError("no valid candidate indices in ranking")
+            for idx in range(n):
+                if idx not in cleaned:
+                    cleaned.append(idx)
+            why = str(obj.get("why") or "").strip() or "Selected by local model."
+            return {"ranked_indices": cleaned, "why": why}
+
+        lines = []
+        for idx, c in enumerate(candidates):
+            views = f"{c['view_count']:,} views" if isinstance(c.get("view_count"), int) else "views unknown"
+            dur_s = c["duration_text"] or "duration unknown"
+            used_tag = " [ALREADY CLIPPED]" if c["used"] else ""
+            lines.append(f"[{idx}] {c['title']} | {c['channel'] or 'Unknown'} | {dur_s} | {views}{used_tag}")
+
+        try:
+            ranked = llm_client.chat_json(
+                "gui_rank_candidates",
+                (
+                    "You pick the YouTube video that best matches the user's clip request. "
+                    "Reply with ONLY valid JSON matching the schema.\n"
+                    f"Prefer full streams/VODs (>= 1h): {intent['prefer_stream']}.\n"
+                    "Avoid clips/highlights/reuploads from third-party channels when the original channel is available."
+                ),
+                f"User request: {prompt_text}\nCandidates:\n" + "\n".join(lines),
+                validate_rank,
+                schema=rank_schema,
+                max_tokens=400,
+                reasoning_effort="none",
+                mock_fn=lambda: {
+                    "best_index": 0,
+                    "ranked_indices": list(range(len(candidates))),
+                    "why": "Mock ranking selected top matching candidate.",
+                },
+            )
+            candidates = [candidates[i] for i in ranked["ranked_indices"]]
+            pick_reason = ranked["why"]
+        except Exception as e:
+            if not llm_note:
+                llm_note = f"Ranking fallback ({e}); showing YouTube order."
+
+    candidates = candidates[:6]
+    return {
+        "ok": True,
+        "intent": intent,
+        "effective_clips": intent["clips"] or clips_def,
+        "pick_reason": pick_reason,
+        "llm_used": llm_used,
+        "llm_note": llm_note,
+        "candidates": candidates,
+    }
 
 
 class Runner:
@@ -551,6 +957,21 @@ class GUIHandler(BaseHTTPRequestHandler):
         # Suppress noisy per-poll HTTP access logs in terminal.
         pass
 
+    def _redirect_uri(self):
+        host, port = self.server.server_address[:2]
+        if host in ("0.0.0.0", "::", ""):
+            host = "127.0.0.1"
+        return f"http://{host}:{port}/api/youtube/oauth/callback"
+
+    def _send_html(self, code, html_str):
+        body = html_str.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def _send_json(self, code, data):
         body = json.dumps(data).encode("utf-8")
         self.send_response(code)
@@ -566,6 +987,88 @@ class GUIHandler(BaseHTTPRequestHandler):
             return {}
         raw = self.rfile.read(length)
         return json.loads(raw.decode("utf-8"))
+
+    def _youtube_status_payload(self, config_param=None, verify_live=True):
+        config_path, cfg, work_root, _, _, config_error = _load_cfg_and_roots(config_param)
+        st = YT.get_connection_status(cfg, work_root, verify_live=verify_live)
+        st["ok"] = True
+        st["config_path"] = config_path
+        st["config_error"] = config_error
+        st["redirect_uri"] = self._redirect_uri()
+        return st
+
+    def _handle_oauth_callback(self, qs):
+        err = (qs.get("error") or [""])[0]
+        err_desc = (qs.get("error_description") or [""])[0]
+        state = (qs.get("state") or [""])[0]
+        code = (qs.get("code") or [""])[0]
+
+        now = time.time()
+        with OAUTH_LOCK:
+            expired = [k for k, v in OAUTH_PENDING.items() if now - v["created_at"] > OAUTH_TTL_S]
+            for k in expired:
+                OAUTH_PENDING.pop(k, None)
+            pending = OAUTH_PENDING.pop(state, None) if state else None
+
+        if not pending:
+            self._send_html(
+                400,
+                YT.render_oauth_result_html(
+                    False,
+                    "Invalid or Expired Session",
+                    "OAuth state mismatch or session expired. Close this tab and click Connect YouTube Account again.",
+                    post_message=True,
+                ),
+            )
+            return
+
+        if err:
+            detail = f"{err}: {err_desc}" if err_desc else err
+            self._send_html(
+                400,
+                YT.render_oauth_result_html(False, "Google Sign-In Cancelled", detail, post_message=True),
+            )
+            return
+
+        if not code:
+            self._send_html(
+                400,
+                YT.render_oauth_result_html(
+                    False,
+                    "Missing Authorization Code",
+                    "Google did not return an authorization code.",
+                    post_message=True,
+                ),
+            )
+            return
+
+        try:
+            _, cfg, work_root, _, _, config_error = _load_cfg_and_roots(pending.get("config_path"))
+            if config_error:
+                raise YT.YouTubeAuthError(config_error)
+            yt_cfg = YT.resolve_youtube_cfg(cfg, work_root)
+            client_info = YT.parse_client_secrets(yt_cfg["client_secrets_path"])
+            token_data = YT.exchange_code_for_token(
+                client_info, code, pending["redirect_uri"], pending["code_verifier"]
+            )
+            channel = YT.fetch_channel_info(token_data["access_token"])
+            token_data["channel"] = channel
+            YT.save_token(yt_cfg["token_path"], token_data)
+            self._send_html(
+                200,
+                YT.render_oauth_result_html(
+                    True,
+                    "YouTube Account Connected",
+                    "Authorization saved. This window will close automatically.",
+                    channel=channel,
+                    post_message=True,
+                ),
+            )
+        except Exception as e:
+            self._send_html(
+                400,
+                YT.render_oauth_result_html(False, "YouTube Connection Failed", str(e), post_message=True),
+            )
 
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
@@ -591,6 +1094,17 @@ class GUIHandler(BaseHTTPRequestHandler):
             self._send_json(200, load_meta(cfg_param))
             return
 
+        if path == "/api/youtube/status":
+            cfg_param = (qs.get("config") or [None])[0]
+            verify_raw = (qs.get("verify") or ["1"])[0]
+            verify_live = verify_raw not in ("0", "false", "no")
+            self._send_json(200, self._youtube_status_payload(cfg_param, verify_live=verify_live))
+            return
+
+        if path == "/api/youtube/oauth/callback":
+            self._handle_oauth_callback(qs)
+            return
+
         if path == "/api/status":
             self._send_json(200, RUNNER.status())
             return
@@ -608,6 +1122,130 @@ class GUIHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urllib.parse.urlparse(self.path).path
+
+        if path == "/api/youtube/credentials":
+            try:
+                payload = self._read_json_body()
+                config_param = payload.get("config")
+                config_path, cfg, work_root, _, _, config_error = _load_cfg_and_roots(config_param)
+                if config_error:
+                    raise ValueError(config_error)
+                yt_cfg = YT.resolve_youtube_cfg(cfg, work_root)
+                raw_json = payload.get("client_secrets_json")
+                if raw_json is not None and str(raw_json).strip():
+                    source = raw_json if isinstance(raw_json, dict) else str(raw_json)
+                else:
+                    cid = str(payload.get("client_id") or "").strip()
+                    csec = str(payload.get("client_secret") or "").strip()
+                    if not cid or not csec:
+                        raise ValueError("Provide a client_secret.json file/JSON or both Client ID and Client Secret.")
+                    source = {"client_id": cid, "client_secret": csec}
+                YT.save_client_secrets(yt_cfg["client_secrets_path"], source)
+                self._send_json(200, self._youtube_status_payload(config_path, verify_live=False))
+            except Exception as e:
+                self._send_json(400, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/youtube/settings":
+            try:
+                payload = self._read_json_body()
+                config_param = payload.get("config")
+                config_path, cfg, work_root, _, _, config_error = _load_cfg_and_roots(config_param)
+                if config_error:
+                    raise ValueError(config_error)
+                incoming = payload.get("settings") if isinstance(payload.get("settings"), dict) else payload
+                yt_section = dict(cfg.get("youtube") or {}) if isinstance(cfg.get("youtube"), dict) else {}
+
+                if "enabled" in incoming:
+                    yt_section["enabled"] = bool(incoming["enabled"])
+                if "privacy_status" in incoming:
+                    priv = str(incoming["privacy_status"] or "").strip().lower()
+                    if priv not in PRIVACY_MODES:
+                        raise ValueError(f"privacy_status must be one of: {', '.join(PRIVACY_MODES)}")
+                    yt_section["privacy_status"] = priv
+                if "category_id" in incoming:
+                    cat = str(incoming["category_id"] or "").strip()
+                    if not cat.isdigit():
+                        raise ValueError("category_id must be a numeric YouTube category ID")
+                    yt_section["category_id"] = cat
+                if "made_for_kids" in incoming:
+                    yt_section["made_for_kids"] = bool(incoming["made_for_kids"])
+                if "append_shorts_hashtag" in incoming:
+                    yt_section["append_shorts_hashtag"] = bool(incoming["append_shorts_hashtag"])
+                if "include_source_credit" in incoming:
+                    yt_section["include_source_credit"] = bool(incoming["include_source_credit"])
+                if "notify_subscribers" in incoming:
+                    yt_section["notify_subscribers"] = bool(incoming["notify_subscribers"])
+                if "default_language" in incoming:
+                    yt_section["default_language"] = str(incoming["default_language"] or "").strip()
+                if "schedule_spacing_hours" in incoming:
+                    yt_section["schedule_spacing_hours"] = _parse_non_negative_float(
+                        incoming["schedule_spacing_hours"], "schedule_spacing_hours"
+                    )
+                if "schedule_delay_minutes" in incoming:
+                    yt_section["schedule_delay_minutes"] = _parse_non_negative_int(
+                        incoming["schedule_delay_minutes"], "schedule_delay_minutes"
+                    )
+                if "max_uploads_per_run" in incoming:
+                    yt_section["max_uploads_per_run"] = _parse_positive_int(
+                        incoming["max_uploads_per_run"], "max_uploads_per_run"
+                    )
+
+                cfg["youtube"] = yt_section
+                tmp = f"{config_path}.{os.getpid()}.tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(cfg, f, indent=2)
+                    f.write("\n")
+                os.replace(tmp, config_path)
+                self._send_json(200, self._youtube_status_payload(config_path, verify_live=False))
+            except Exception as e:
+                self._send_json(400, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/youtube/auth/start":
+            try:
+                payload = self._read_json_body()
+                config_param = payload.get("config")
+                config_path, cfg, work_root, _, _, config_error = _load_cfg_and_roots(config_param)
+                if config_error:
+                    raise ValueError(config_error)
+                yt_cfg = YT.resolve_youtube_cfg(cfg, work_root)
+                client_info = YT.parse_client_secrets(yt_cfg["client_secrets_path"])
+                state = secrets.token_urlsafe(24)
+                code_verifier, code_challenge = YT.build_pkce_pair()
+                redirect_uri = self._redirect_uri()
+                auth_url = YT.build_auth_url(client_info, redirect_uri, state, code_challenge)
+                now = time.time()
+                with OAUTH_LOCK:
+                    expired = [k for k, v in OAUTH_PENDING.items() if now - v["created_at"] > OAUTH_TTL_S]
+                    for k in expired:
+                        OAUTH_PENDING.pop(k, None)
+                    OAUTH_PENDING[state] = {
+                        "created_at": now,
+                        "code_verifier": code_verifier,
+                        "redirect_uri": redirect_uri,
+                        "config_path": config_path,
+                    }
+                self._send_json(200, {"ok": True, "auth_url": auth_url, "redirect_uri": redirect_uri})
+            except Exception as e:
+                self._send_json(400, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/youtube/disconnect":
+            try:
+                payload = self._read_json_body()
+                config_param = payload.get("config")
+                config_path, cfg, work_root, _, _, config_error = _load_cfg_and_roots(config_param)
+                if config_error:
+                    raise ValueError(config_error)
+                yt_cfg = YT.resolve_youtube_cfg(cfg, work_root)
+                removed = YT.disconnect(yt_cfg["token_path"])
+                st = self._youtube_status_payload(config_path, verify_live=False)
+                st["removed"] = removed
+                self._send_json(200, st)
+            except Exception as e:
+                self._send_json(400, {"ok": False, "error": str(e)})
+            return
 
         if path == "/api/build":
             try:
@@ -653,6 +1291,24 @@ class GUIHandler(BaseHTTPRequestHandler):
         if path == "/api/clear":
             RUNNER.clear()
             self._send_json(200, {"ok": True})
+            return
+
+        if path == "/api/resolve":
+            try:
+                payload = self._read_json_body()
+                if not isinstance(payload, dict):
+                    raise ValueError("Request body must be a JSON object")
+                res = resolve_prompt(
+                    prompt=payload.get("prompt"),
+                    clips_default=payload.get("clips", 6),
+                    config_path_raw=payload.get("config"),
+                    mock_llm=bool(payload.get("mock_llm", False)),
+                )
+                self._send_json(200, res)
+            except ValueError as e:
+                self._send_json(400, {"ok": False, "error": str(e)})
+            except Exception as e:
+                self._send_json(500, {"ok": False, "error": str(e)})
             return
 
         self._send_json(404, {"ok": False, "error": f"Not found: {path}"})
