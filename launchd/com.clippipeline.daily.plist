@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Runs the clip pipeline every day at 5:00 AM local time, without Hermes.
+     Replace USERNAME with your macOS short user name (run: whoami), then:
+       cp launchd/com.clippipeline.daily.plist ~/Library/LaunchAgents/
+       launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.daily.plist
+     Test now:  launchctl kickstart -p gui/$(id -u)/com.clippipeline.daily
+     Remove:    launchctl bootout gui/$(id -u)/com.clippipeline.daily
+     bin/run.sh wraps the run in `caffeinate -i -s` so the Mac stays awake until it finishes. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.clippipeline.daily</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>/Users/USERNAME/Projects/clipper-agent/bin/run.sh</string>
+    <string>all</string>
+  </array>
+  <key>WorkingDirectory</key><string>/Users/USERNAME/Projects/clipper-agent</string>
+  <key>StartCalendarInterval</key>
+  <dict><key>Hour</key><integer>5</integer><key>Minute</key><integer>0</integer></dict>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>/opt/homebrew/opt/ffmpeg-full/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>HOME</key><string>/Users/USERNAME</string>
+  </dict>
+  <key>StandardOutPath</key><string>/Users/USERNAME/Projects/clipper-agent/logs/launchd.out.log</string>
+  <key>StandardErrorPath</key><string>/Users/USERNAME/Projects/clipper-agent/logs/launchd.err.log</string>
+  <key>RunAtLoad</key><false/>
+  <key>ProcessType</key><string>Standard</string>
+  <key>LowPriorityIO</key><false/>
+</dict>
+</plist>

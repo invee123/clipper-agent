@@ -1,0 +1,2334 @@
+#!/usr/bin/env python3
+"""Daily stream-clip pipeline (Mac / llama-swap + llama.cpp edition).
+
+  run_daily.py check                 environment check (ffmpeg, fonts, YuNet, llama-swap, model)
+  run_daily.py all                   run every stage, resuming today's unfinished run if there is one
+  run_daily.py <stage>               run one stage on the current run
+        stages: find_vod fetch pick download layout render qa deliver
+  run_daily.py status                print the current run's state as JSON
+  run_daily.py render_example FILE   render a hand-made clips.json (render-only smoke test)
+
+Options: --run RUN_ID (e.g. 2026-11-20 or 2026-11-20-2), --new (start a fresh same-day run),
+         --mock-llm (no llama-swap: stub replies, for testing), --clips N (fixed count), --clips-per-hour [N] (floor(VOD hours) * N, default 2),
+         --manual (on-demand run, saves to "<date> - MANUAL"), --streamer NAME|@handle|URL, --topic NAME|any (optional; otherwise inferred from the video), --keywords a,b, --vod VIDEO_ID (force a source video), --creator kai|peanut (force creator), --force (redo stage),
+         --layout auto|face|blur|crop (vertical layout; auto = split/avatar for cam overlays, face for streams with a face cam, blur otherwise)
+
+The LLM is only used for judgment calls (moment picking, titles, facecam box, QA) and must answer
+in strict JSON; everything else is deterministic code. Final stdout line: RESULT {json}.
+"""
+import argparse, datetime as dt, difflib, glob, json, os, re, shutil, subprocess, sys, time, traceback
+
+BIN = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, BIN)
+import llm as llmmod  # noqa: E402
+import render as R    # noqa: E402
+import signals        # noqa: E402
+
+ROOT = os.path.dirname(BIN)
+os.environ.setdefault("OPENCV_LOG_LEVEL", "ERROR")
+for p in ("/opt/homebrew/bin", "/usr/local/bin"):
+    if os.path.isdir(p) and p not in os.environ.get("PATH", ""):
+        os.environ["PATH"] = p + ":" + os.environ.get("PATH", "")
+
+STAGES = ["find_vod", "fetch", "pick", "download", "layout", "render", "qa", "deliver"]
+FORBIDDEN = r'[/\\:*?"<>|]'
+
+
+# ----------------------------------------------------------------------------- basics
+DEFAULT_MUSIC = ("Reject any moment where licensed music, in-game radio, streamer music, intros, outros or DJ segments "
+                 "are audible (Content ID risk).")
+FILLER_TAGS = {"shorts", "fyp", "viral", "funny", "streamer", "gaming", "clips", "foryou", "subscribe", "video",
+               "youtube", "tiktok", "reels", "live", "stream", "livestream"}
+TITLE_STOP = {
+    "the", "a", "an", "of", "and", "or", "to", "in", "on", "for", "with", "by", "from", "at", "is", "it", "this",
+    "that", "official", "stream", "live", "livestream", "vod", "full", "video", "clip", "clips", "test", "part",
+    "episode", "ep", "highlights", "ft", "feat", "vs", "watch", "new", "hour", "hours", "day",
+    "durability", "review", "reaction", "gameplay", "walkthrough", "unboxing", "trailer",
+    "compilation", "season", "chapter", "update", "impressions", "first",
+}
+
+
+def open_topic():
+    """Placeholder used until --topic is given or the topic is inferred from the fetched video. No title filter."""
+    return {"name": "video", "any": True, "pending": True, "keywords": [], "exclude_keywords": [],
+            "search_queries": [], "required_hashtags": ["#shorts"], "suggested_hashtags": [],
+            "music_notes": DEFAULT_MUSIC, "name_fixes": {"^shaq$": "chat", "^chad$": "chat"},
+            "banned_hashtags": []}
+
+
+def X(p):
+    return os.path.abspath(os.path.expanduser(p))
+
+
+def load_cfg(path):
+    with open(path) as f:
+        cfg = json.load(f)
+    cfg["work_root"] = X(cfg.get("work_root") or os.path.dirname(os.path.abspath(path)))
+    fd = X(cfg.get("ffmpeg_dir") or "/opt/homebrew/opt/ffmpeg-full/bin")
+    if os.path.isdir(fd) and not os.environ.get("PATH", "").startswith(fd):
+        os.environ["PATH"] = fd + ":" + os.environ.get("PATH", "")
+    cfg["output_root"] = X(cfg.get("output_root") or "~/Documents/Clips")
+    # No silent default topic: a null/missing config topic means "infer from the video".
+    if not cfg.get("topic"):
+        cfg["topic"] = open_topic()
+    return cfg
+
+
+def _slug(t):
+    return re.sub(r"[^a-z0-9]+", "", (t or "").lower()) or "custom"
+
+
+def make_streamer(spec, cfg):
+    """--streamer: a configured key/name, an @handle, a YouTube channel URL, or a plain name."""
+    sp = spec.strip()
+    hand = lambda u: (re.search(r"/@([^/?#]+)", u) or re.search(r"^@(.+)$", u))
+    want = {sp.lower(), _slug(sp)}
+    if hand(sp): want.add(hand(sp).group(1).lower())
+    for c in cfg["creators"]:
+        names = {c["key"].lower(), c["name"].lower(), _slug(c["name"]), _slug(c.get("search_name", ""))}
+        names |= {hand(ch).group(1).lower() for ch in c.get("channels", []) if hand(ch)}
+        if want & names:
+            return c
+    for c in cfg["creators"]:
+        if sp.lower() in (c["key"].lower(), c["name"].lower(), c.get("search_name", "").lower()) or \
+                any(sp.lower().rstrip("/") == ch.lower().rstrip("/") for ch in c.get("channels", [])):
+            return c
+    if re.match(r"https?://", sp):
+        url = sp.rstrip("/"); url = re.sub(r"/(streams|videos|featured|live)$", "", url)
+        m = re.search(r"/@([^/?#]+)", url); name = m.group(1) if m else url.rsplit("/", 1)[-1]
+        chans = [url]
+    elif sp.startswith("@"):
+        name = sp[1:]; chans = [f"https://www.youtube.com/{sp}"]
+    else:
+        name = sp; chans = [f"https://www.youtube.com/@{_slug(sp)}"]  # best guess; YouTube search is the backup
+    return {"key": _slug(name), "name": name, "channels": chans, "search_name": name, "facecam": "real", "adhoc": True}
+
+
+ROMAN = {"1": "i", "2": "ii", "3": "iii", "4": "iv", "5": "v", "6": "vi", "7": "vii", "8": "viii", "9": "ix", "10": "x"}
+
+
+def topic_variants(low):
+    """'gta6' / 'gta 6' / 'gta vi' / 'gtavi' all from one spelling, so titles match however they're written."""
+    base = re.sub(r"(?<=[a-z])(?=\d)|(?<=\d)(?=[a-z])", " ", low)  # gta6 -> gta 6
+    out = {low, base, base.replace(" ", "")}
+    toks = base.split()
+    if toks and toks[-1] in ROMAN:
+        r = " ".join(toks[:-1] + [ROMAN[toks[-1]]]); out |= {r, r.replace(" ", "")}
+    elif toks and toks[-1] in ROMAN.values() and len(toks) > 1:
+        n = {v: k for k, v in ROMAN.items()}[toks[-1]]; a = " ".join(toks[:-1] + [n]); out |= {a, a.replace(" ", "")}
+    return sorted(x for x in out if x)
+
+
+def make_topic(spec, cfg, keywords=None):
+    """--topic: the configured topic (by name), a preset in topic_presets, 'any', or a free-text topic."""
+    sp = " ".join(spec.split()); low = sp.lower()
+    def matches(topic):  # slug/keyword match so "gta6" and "gta vi" hit the same preset
+        return _slug(sp) in {_slug(topic["name"])} | {_slug(k) for k in topic.get("keywords", [])}
+    presets = []
+    t0 = cfg.get("topic")
+    if isinstance(t0, dict) and t0.get("name") and not t0.get("pending") and not t0.get("inferred"):
+        presets.append(t0)
+    presets.extend(cfg.get("topic_presets", {}).values())
+    hit = next((tp for tp in presets if matches(tp)), None)
+    if hit:
+        t = dict(hit)
+    else:
+        tag = "#" + _slug(sp)
+        anyt = low in ("any", "anything", "all", "none")
+        t = {"name": "stream" if anyt else sp, "any": anyt,
+             "keywords": [] if anyt else topic_variants(low),
+             "exclude_keywords": [],
+             "search_queries": ["full stream", "live stream VOD"] if anyt else [f"{sp} stream", f"{sp} full stream VOD"],
+             "required_hashtags": ["#shorts"] if anyt else ["#shorts", tag],
+             "suggested_hashtags": ["#gaming", "#streamer", "#funny", "#fyp", "#viral", "#clips"],
+             "music_notes": DEFAULT_MUSIC,
+             "name_fixes": {"^shaq$": "chat", "^chad$": "chat"},
+             "banned_hashtags": ["nintendo", "xbox", "playstation", "ps5", "ps4", "pc"]}
+    if keywords:
+        t["keywords"] = [k.strip().lower() for k in keywords.split(",") if k.strip()]; t["any"] = False
+    return t
+
+
+def apply_overrides(ctx):
+    """Manual streamer/topic choices are saved in run.json so a resumed run keeps them."""
+    a, ov = ctx.args, ctx.run.setdefault("overrides", {})
+    for k in ("streamer", "topic", "keywords"):
+        v = getattr(a, k, None)
+        if v:
+            ov[k] = v
+    if getattr(a, "layout", None):
+        ov["layout"] = a.layout
+    if getattr(a, "any_length", False):
+        ov["min_vod_s"] = 0
+    elif getattr(a, "min_minutes", None) is not None:
+        ov["min_vod_s"] = int(a.min_minutes * 60)
+    if getattr(a, "max_age_days", None) is not None:
+        ov["max_vod_age_days"] = int(a.max_age_days)
+    if "min_vod_s" in ov:
+        ctx.cfg["min_vod_s"] = ov["min_vod_s"]
+        ctx.log(f"minimum VOD length override: {ov['min_vod_s'] // 60} min")
+    if "max_vod_age_days" in ov:
+        ctx.cfg["max_vod_age_days"] = ov["max_vod_age_days"]
+        ctx.log(f"maximum VOD age override: {ov['max_vod_age_days']} days")
+    if ov.get("topic") or ov.get("keywords"):
+        spec = ov.get("topic") or (ov.get("keywords") or "custom").split(",")[0].strip()
+        ctx.cfg["topic"] = make_topic(spec, ctx.cfg, ov.get("keywords"))
+        ctx.log(f"topic override: {ctx.cfg['topic']['name']} (keywords: {ctx.cfg['topic'].get('keywords') or 'any'})")
+    if ov.get("streamer"):
+        c = make_streamer(ov["streamer"], ctx.cfg)
+        if c.get("adhoc"):
+            ctx.cfg["creators"] = ctx.cfg["creators"] + [c]
+        a.creator = c["key"]; ctx.cfg["fallback_streamers"] = []  # asked for this streamer specifically
+        ctx.log(f"streamer override: {c['name']} {c.get('channels')}")
+    if not ov:
+        ctx.run.pop("overrides", None)
+    ctx.save()
+
+
+class Ctx:
+    def __init__(self, cfg, args):
+        self.cfg = cfg; self.args = args
+        self.root = cfg["work_root"]
+        readonly = getattr(args, "cmd", None) in ("check", "status")
+        if not readonly:
+            for d in ("state", "logs", "work", "models"):
+                os.makedirs(f"{self.root}/{d}", exist_ok=True)
+        self.used_path = f"{self.root}/state/used_videos.txt"
+        self.layouts_path = f"{self.root}/state/layouts.json"
+        self.yunet = f"{self.root}/models/face_detection_yunet_2023mar.onnx"
+        if not os.path.exists(self.yunet) and os.path.exists(f"{ROOT}/models/face_detection_yunet_2023mar.onnx"):
+            self.yunet = f"{ROOT}/models/face_detection_yunet_2023mar.onnx"
+        self.run_id = self.pick_run_id()
+        self.wdir = f"{self.root}/work/{self.run_id}"
+        if not readonly:
+            os.makedirs(self.wdir, exist_ok=True)
+        self.run_path = f"{self.wdir}/run.json"
+        if os.path.exists(self.run_path):
+            with open(self.run_path) as f:
+                self.run = json.load(f)
+        else:
+            self.run = {"run_id": self.run_id, "date": self.run_id[:10], "stages": {}, "issues": [], "flags": []}
+        self.logf = None if readonly else open(f"{self.root}/logs/{self.run_id}.log", "a")
+        if getattr(args, "manual", False) and not self.run.get("manual"):
+            self.run["manual"] = True
+        self.llm = llmmod.LLM(cfg["llm"], mock=args.mock_llm, log=self.log)
+
+    @property
+    def n_clips(self):
+        """Clip count. --clips N wins; otherwise per-hour mode = floor(VOD hours) * clips_per_hour."""
+        a, cfg = self.args, self.cfg
+        if a.clips:
+            return a.clips
+        rate = a.clips_per_hour if a.clips_per_hour is not None else (
+            cfg.get("clips_per_hour", 2) if cfg.get("clip_count_mode", "per_hour") == "per_hour" else None)
+        if rate is None:
+            return cfg.get("clips_per_day", 10)
+        dur = ((self.run or {}).get("vod") or {}).get("duration")
+        if not dur:
+            return cfg.get("clips_per_day", 10)
+        n = int(dur // 3600) * rate
+        return max(cfg.get("min_clips", 2), min(n, cfg.get("max_clips", 40)))
+
+    def log(self, *a):
+        msg = " ".join(str(x) for x in a)
+        line = f"{dt.datetime.now():%H:%M:%S} {msg}"
+        print(line, flush=True)
+        if self.logf:
+            try:
+                self.logf.write(line + "\n"); self.logf.flush()
+            except Exception:
+                pass
+
+    def save(self):
+        tmp = self.run_path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(self.run, f, indent=1)
+        os.replace(tmp, self.run_path)
+
+    def issue(self, text):
+        self.log("ISSUE:", text)
+        if text not in self.run["issues"]:
+            self.run["issues"].append(text)
+        self.save()
+
+    def pick_run_id(self):
+        a = self.args
+        if a.run:
+            return a.run
+        today = dt.date.today().isoformat()
+        if getattr(a, "manual", False):
+            today = f"{today}-manual"  # manual runs never share ids with the scheduled daily run
+        ids = [today] + [f"{today}-{k}" for k in range(2, 50)]
+        existing = [i for i in ids if os.path.exists(f"{self.root}/work/{i}/run.json")]
+        if a.new:
+            return next(i for i in ids if i not in existing)
+        if a.cmd == "all":
+            for i in existing:
+                with open(f"{self.root}/work/{i}/run.json") as f:
+                    st = json.load(f).get("stages", {})
+                if st.get("deliver") != "done":
+                    return i  # resume unfinished run
+            return next(i for i in ids if i not in existing)
+        return existing[-1] if existing else today
+
+
+# ----------------------------------------------------------------------------- small helpers
+def hms(sec):
+    sec = int(round(sec)); return f"{sec // 3600}:{sec % 3600 // 60:02d}:{sec % 60:02d}"
+
+
+def parse_t(v):
+    if isinstance(v, (int, float)):
+        return float(v)
+    s = str(v).strip()
+    if re.fullmatch(r"\d+(\.\d+)?", s):
+        return float(s)
+    m = re.fullmatch(r"(?:(\d+):)?(\d{1,2}):(\d{2}(?:\.\d+)?)", s)
+    if not m:
+        raise ValueError(f"bad time {v!r}")
+    return int(m.group(1) or 0) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+
+
+def _kw_hit(words, t):
+    return any(re.search(r"(?<![a-z0-9])" + re.escape(k.lower()) + r"(?![a-z0-9])", t) for k in words)
+
+
+def on_topic(text, cfg):
+    """Whole-word keyword match ("gta vi" must not match "GTA VICE CITY"), minus exclude_keywords.
+    No filter when the topic is pending (not yet inferred), --topic any, or has no keywords."""
+    tp = cfg.get("topic") or {}
+    t = re.sub(r"\s+", " ", (text or "").lower())
+    if tp.get("any") or tp.get("pending") or not tp.get("keywords"):
+        return True
+    if _kw_hit(tp.get("exclude_keywords", []), t):
+        return False
+    return _kw_hit(tp["keywords"], t)
+
+
+def vod_info(ctx):
+    """The yt-dlp info.json of this run's video (comments dropped), cached on ctx."""
+    if getattr(ctx, "_vod_info", None) is None:
+        try:
+            with open(ctx.run["fetch"]["info"]) as f:
+                ctx._vod_info = json.load(f)
+            ctx._vod_info.pop("comments", None)
+        except Exception:
+            ctx._vod_info = {}
+    return ctx._vod_info
+
+
+def is_stream(ctx):
+    """True when the source video was a livestream / VOD (yt-dlp live_status), False for a regular upload."""
+    i = vod_info(ctx)
+    return bool(i.get("was_live")) or i.get("live_status") in ("was_live", "is_live", "post_live")
+
+
+def explicit_topic(ctx):
+    """True when the user passed --topic/--keywords (saved on the run). An old auto-switch to 'any' does not count."""
+    a, ov = ctx.args, ctx.run.get("overrides") or {}
+    if ov.get("topic_auto"):
+        return False
+    return bool(ov.get("topic") or ov.get("keywords") or a.topic or a.keywords)
+
+
+def topic_evidence(ctx):
+    """Title, description, tags, channel and a short transcript excerpt for topic inference (no comments)."""
+    v = ctx.run.get("vod") or {}; info = vod_info(ctx)
+    excerpt = ""
+    try:
+        lines = transcript_lines(ctx.run["fetch"]["json3"])
+        excerpt = " ".join(x[1] for x in lines[:80])[:4000]
+    except Exception:
+        pass
+    return {"title": v.get("title") or info.get("title") or "",
+            "channel": v.get("channel") or info.get("channel") or "",
+            "description": (info.get("description") or "")[:1500],
+            "tags": list(info.get("tags") or []),
+            "transcript": excerpt}
+
+
+def _clean_hashtag(raw, seen):
+    tg = "#" + re.sub(r"[^\w]", "", str(raw or "").lstrip("#"))
+    if len(tg) <= 2 or tg.lower().lstrip("#") in FILLER_TAGS or tg.lower() in seen:
+        return None
+    seen.add(tg.lower())
+    return tg
+
+
+def topic_from_inference(name, keywords, hashtags, music=None, source="heuristic"):
+    """Build a topic dict from an inferred (or heuristic) name / keyword / hashtag set."""
+    name = re.sub(r"\s+", " ", str(name or "")).strip() or "video"
+    kws = []
+    for k in list(keywords or []) + [name]:
+        k = str(k).strip().lower()
+        if k:
+            kws.extend(topic_variants(k))
+    kws = list(dict.fromkeys(kws))
+    seen, req, sug = set(), ["#shorts"], []
+    first = _clean_hashtag(name.replace(" ", ""), seen) or _clean_hashtag((name.split() or ["video"])[0], seen)
+    if first:
+        req.append(first)
+    for h in hashtags or []:
+        tg = _clean_hashtag(h, seen)
+        if tg:
+            sug.append(tg)
+        if len(sug) >= 8:
+            break
+    return {"name": name, "any": False, "pending": False, "inferred": True, "source": source,
+            "keywords": kws, "exclude_keywords": [],
+            "search_queries": [f"{name} stream", f"{name} full stream VOD"],
+            "required_hashtags": req, "suggested_hashtags": sug,
+            "music_notes": music or DEFAULT_MUSIC,
+            "name_fixes": {"^shaq$": "chat", "^chad$": "chat"},
+            "banned_hashtags": []}
+
+
+def heuristic_topic(ev):
+    """Deterministic topic from title + YouTube tags (no model). Used as the mock path and as a fallback."""
+    tags = [t.strip() for t in (ev.get("tags") or []) if str(t).strip()]
+    words = re.findall(r"[A-Za-z0-9][A-Za-z0-9'&-]*", ev.get("title") or "")
+    phrases, cur = [], []
+    for w in words + [None]:
+        if w and not w.isdigit() and w.lower() not in TITLE_STOP:
+            cur.append(w)
+        elif cur:
+            phrases.append(cur); cur = []
+    name = " ".join(max(phrases, key=len) if phrases else words[:4]) or (tags[0] if tags else "video")
+    kws = list(topic_variants(name.lower()))
+    for t in tags[:8]:
+        kws.extend(topic_variants(t.lower()))
+    hashtags = []
+    for part in name.split():
+        hashtags.append(part)
+    hashtags.append(name.replace(" ", ""))
+    hashtags.extend(tags)
+    return topic_from_inference(name, kws, hashtags, source="heuristic")
+
+
+INFER_SCHEMA = {"type": "object", "properties": {
+    "name": {"type": "string"}, "keywords": {"type": "array", "items": {"type": "string"}},
+    "hashtags": {"type": "array", "items": {"type": "string"}}, "music_notes": {"type": "string"}},
+    "required": ["name", "keywords", "hashtags"]}
+
+
+def _validate_infer(obj):
+    name = re.sub(r"\s+", " ", str(obj.get("name") or "")).strip()
+    if not name or name.lower() in ("any", "none", "n/a", "unknown"):
+        raise ValueError('expected {"name": "concrete topic", "keywords": [...], "hashtags": [...]}')
+    kws = [str(x).strip() for x in (obj.get("keywords") or []) if str(x).strip()]
+    tags = [str(x).strip() for x in (obj.get("hashtags") or []) if str(x).strip()]
+    return {"name": name, "keywords": kws, "hashtags": tags, "music_notes": str(obj.get("music_notes") or "")}
+
+
+def infer_topic(ctx):
+    """Set ctx.cfg['topic'] from the fetched video. Prefers a short LLM call; falls back to heuristic_topic()."""
+    ev = topic_evidence(ctx)
+    fb = heuristic_topic(ev)
+    source, got = "heuristic", None
+    if not ctx.args.mock_llm:
+        prompt = (f"Identify the main subject of this YouTube video (the game, car, sport, show or topic it is actually about).\n"
+                  f"Use only the evidence below. Do not invent a game or subject that is not clearly supported "
+                  f"(for example do not say GTA 6 unless the title, description, tags or transcript clearly name it).\n\n"
+                  f"TITLE: {ev['title']}\nCHANNEL: {ev['channel']}\nTAGS: {', '.join(ev['tags']) or '(none)'}\n"
+                  f"DESCRIPTION:\n{ev['description'] or '(none)'}\n\n"
+                  f"TRANSCRIPT EXCERPT:\n{ev['transcript'] or '(none)'}\n\n"
+                  'Reply with ONLY this JSON: {"name":"short specific topic, Title Case, 1-5 words",'
+                  '"keywords":["phrases that would appear in a related video title"],'
+                  '"hashtags":["#TopicTag","#Another"],"music_notes":"Content ID notes if licensed music is likely, else a short generic warning."}\n\n'
+                  "Hashtag rules: 4-8 tags about THIS topic. Do not include #shorts (it is added later). "
+                  "Do not use generic filler like #streamer, #funny, #fyp, #viral, #clips, or #gaming unless the video is clearly a game and #gaming truly fits. "
+                  "Prefer concrete names (the car, game, series, event).")
+        try:
+            got = ctx.llm.chat_json("infer_topic", "You identify the subject of a video. Answer only with JSON.",
+                                    prompt, _validate_infer, schema=INFER_SCHEMA, mock_fn=lambda: {
+                                        "name": fb["name"], "keywords": fb["keywords"][:6],
+                                        "hashtags": fb["suggested_hashtags"] or fb["required_hashtags"][1:],
+                                        "music_notes": fb["music_notes"]}, max_tokens=800)
+            source = "model"
+        except Exception as e:
+            ctx.log(f"  topic inference: model failed ({e}); using heuristic from the title/tags")
+    if got and source == "model":
+        topic = topic_from_inference(got["name"], got["keywords"] or [got["name"]], got["hashtags"],
+                                     got.get("music_notes") or None, source="model")
+    else:
+        topic = fb
+    saved = {"name": topic["name"], "keywords": topic["keywords"], "required_hashtags": topic["required_hashtags"],
+             "suggested_hashtags": topic["suggested_hashtags"], "music_notes": topic["music_notes"],
+             "source": topic["source"]}
+    ctx.run["inferred_topic"] = saved
+    ctx.cfg["topic"] = topic
+    ctx.log(f"  inferred topic: {topic['name']} (via {topic['source']}; hashtags: "
+            f"{' '.join(topic['required_hashtags'] + topic['suggested_hashtags'])})")
+    ctx.save()
+    return topic
+
+
+def apply_inferred_topic(ctx, saved):
+    ctx.cfg["topic"] = topic_from_inference(saved["name"], saved.get("keywords") or [saved["name"]],
+                                            list(saved.get("required_hashtags") or [])[1:] + list(saved.get("suggested_hashtags") or []),
+                                            saved.get("music_notes"), source=saved.get("source") or "saved")
+
+
+def ensure_topic(ctx):
+    """Resolve the run's topic: an explicit --topic/--keywords is kept exactly; otherwise infer from the fetched video."""
+    if explicit_topic(ctx):
+        return
+    if not ctx.run.get("fetch"):
+        ctx.cfg["topic"] = open_topic()
+        return
+    saved = ctx.run.get("inferred_topic")
+    if saved and saved.get("name"):
+        apply_inferred_topic(ctx, saved)
+        return
+    infer_topic(ctx)
+
+
+def topic_phrase(ctx):
+    """'a Koenigsegg Regera video' or, if no topic yet, 'a video' / 'a livestream'."""
+    t = ctx.cfg.get("topic") or {}
+    kind = "livestream" if ctx.run.get("fetch") and is_stream(ctx) else "video"
+    if t.get("pending") or t.get("any") or not t.get("name") or t.get("name") == "video":
+        return f"a {kind}"
+    return f"a {t['name']} {kind}"
+
+
+LAYOUT_MODES = ("auto", "smart", "face", "blur", "crop")
+
+
+def layout_mode(ctx):
+    m = (getattr(ctx.args, "layout", None) or (ctx.run.get("overrides") or {}).get("layout") or ctx.cfg.get("layout") or "auto")
+    m = str(m).lower()
+    if m not in LAYOUT_MODES:
+        raise RuntimeError(f"unknown layout '{m}' (use one of {', '.join(LAYOUT_MODES)})")
+    return m
+
+
+def invalidate_render(p):
+    """Drop a clip's rendered file + QA result so render/qa/deliver redo it."""
+    r = p.pop("render", None)
+    if r and r.get("out") and os.path.exists(r["out"]):
+        os.remove(r["out"])
+    p.pop("qa", None); p.pop("qa_retried", None)
+
+
+def auto_layout(ctx, lay, faces, W):
+    """--layout auto: split/avatar (a cam overlay) stay. A 'face' answer becomes the face-tracking crop only for a
+    livestream with a real face cam (a big, confident face detection); anything else uses auto_nonstream_layout (default smart)."""
+    if lay.get("layout") != "face":
+        return lay
+    big = [f for f in faces if f[4] >= 0.7 and f[2] >= 0.08 * W]
+    if big and is_stream(ctx):
+        return lay
+    why = "non-stream video" if big else "no face cam found"
+    nonstream = ctx.cfg.get("render", {}).get("auto_nonstream_layout", "smart")
+    if nonstream not in LAYOUT_MODES or nonstream == "auto":
+        nonstream = "smart"
+    return {"layout": nonstream, "cam": None, "game_center_x": lay.get("game_center_x"), "source": f"auto: {why} (model said face)"}
+
+
+def read_used(ctx):
+    rows = []
+    if os.path.exists(ctx.used_path):
+        with open(ctx.used_path) as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                p = line.split()
+                rows.append({"id": p[0], "kind": p[1] if len(p) > 1 else "", "date": p[2] if len(p) > 2 else ""})
+    return rows
+
+
+def run_cmd(cmd, timeout=None, log=None):
+    if log:
+        log("  $ " + " ".join(c if len(c) < 120 else c[:117] + "..." for c in cmd))
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+
+
+def ytdlp_base(cfg, client=None):
+    y = cfg["ytdlp"]
+    cmd = ["yt-dlp", "--no-warnings", "--ignore-config"]
+    if y.get("cookies_from_browser"):
+        cmd += ["--cookies-from-browser", y["cookies_from_browser"]]
+    if client and client != "default":
+        cmd += ["--extractor-args", f"youtube:player_client={client}"]
+    return cmd + list(y.get("extra_args") or [])
+
+
+def clients(cfg):
+    return cfg["ytdlp"].get("player_clients") or ["default"]
+
+
+# ----------------------------------------------------------------------------- stage: find_vod
+def creator_order(ctx):
+    cfg = ctx.cfg; keys = [c["key"] for c in cfg["creators"]]
+    if ctx.args.creator:
+        first = ctx.args.creator
+    else:
+        last = next((r["kind"] for r in reversed(read_used(ctx)) if r["kind"] in keys), None)
+        first = keys[(keys.index(last) + 1) % len(keys)] if last else cfg.get("first_creator", keys[0])
+    if (ctx.run.get("overrides") or {}).get("streamer"):
+        return [first]  # a requested streamer means only that streamer
+    return [first] + [k for k in keys if k != first]
+
+
+def flat_list(ctx, url, depth):
+    r = run_cmd(ytdlp_base(ctx.cfg) + ["--flat-playlist", "--playlist-end", str(depth), "-J", url], timeout=180, log=ctx.log)
+    if r.returncode != 0:
+        ctx.log(f"  listing failed for {url}: {r.stderr.strip()[-300:]}")
+        return []
+    try:
+        return json.loads(r.stdout).get("entries") or []
+    except json.JSONDecodeError:
+        return []
+
+
+def full_meta(ctx, vid):
+    for cl in clients(ctx.cfg):
+        r = run_cmd(ytdlp_base(ctx.cfg, cl) + ["-J", "--skip-download", f"https://www.youtube.com/watch?v={vid}"], timeout=180, log=ctx.log)
+        if r.returncode == 0:
+            try:
+                return json.loads(r.stdout)
+            except json.JSONDecodeError:
+                pass
+        ctx.log(f"  metadata failed ({cl}): {r.stderr.strip()[-200:]}")
+    return None
+
+
+def candidates_for(ctx, creator):
+    cfg = ctx.cfg; depth = cfg.get("vod_list_depth", 15)
+    seen = set(); out = []
+    for ch in creator.get("channels", []):
+        for tab in ("/streams", "/videos"):
+            for e in flat_list(ctx, ch.rstrip("/") + tab, depth):
+                if e.get("id") and e["id"] not in seen:
+                    seen.add(e["id"]); out.append(e)
+    queries = [] if (cfg.get("topic") or {}).get("pending") else (cfg.get("topic") or {}).get("search_queries") or []
+    for q in queries:
+        for e in flat_list(ctx, f"ytsearch10:{creator.get('search_name', creator['name'])} {q}", 10):
+            chan = (e.get("channel") or e.get("uploader") or "").lower()
+            name = creator.get("search_name", creator["name"]).lower().replace(" ", "")
+            if e.get("id") and e["id"] not in seen and name in chan.replace(" ", ""):
+                seen.add(e["id"]); out.append(e)
+    return out
+
+
+def choose_vod(ctx, entries, used_ids, require_channel=None):
+    cfg = ctx.cfg; minlen = cfg.get("min_vod_s", 3600)
+    max_age = cfg.get("max_vod_age_days")
+    cutoff = (dt.date.today() - dt.timedelta(days=int(max_age))).strftime("%Y%m%d") if max_age is not None else None
+    for e in entries:
+        vid = e["id"]
+        if vid in used_ids or vid in ctx.run.get("rejected", []):
+            continue
+        if not on_topic(e.get("title"), cfg):
+            continue
+        if e.get("duration") and e["duration"] < minlen:
+            continue
+        if e.get("live_status") == "is_live":
+            ctx.log(f"  {vid} is live right now, skipping"); continue
+        meta = full_meta(ctx, vid)
+        if not meta:
+            continue
+        if meta.get("live_status") in ("is_live", "is_upcoming", "post_live"):
+            ctx.log(f"  {vid} status {meta.get('live_status')}, skipping"); continue
+        if (meta.get("duration") or 0) < minlen:
+            continue
+        if cutoff and meta.get("upload_date") and str(meta["upload_date"]) < cutoff:
+            ctx.log(f"  {vid} uploaded {meta['upload_date']} (< {cutoff}), too old; skipping"); continue
+        if not on_topic(meta.get("title") or "", cfg):
+            continue
+        return {"id": vid, "title": meta.get("title"), "url": f"https://www.youtube.com/watch?v={vid}",
+                "duration": meta.get("duration"), "channel": meta.get("channel"),
+                "upload_date": meta.get("upload_date"), "view_count": meta.get("view_count")}
+    return None
+
+
+def extract_vod_id(val):
+    s = (val or "").strip()
+    m = re.search(r"(?:[?&]v=|youtu\.be/|/(?:live|shorts|embed)/)([A-Za-z0-9_-]{11})", s)
+    return m.group(1) if m else s
+
+
+def st_find_vod(ctx):
+    cfg = ctx.cfg
+    used_ids = {r["id"] for r in read_used(ctx)}
+    if ctx.args.vod:
+        vid = extract_vod_id(ctx.args.vod)
+        meta = full_meta(ctx, vid) or {}
+        ctx.run["vod"] = {"id": vid, "title": meta.get("title"), "url": f"https://www.youtube.com/watch?v={vid}",
+                          "duration": meta.get("duration"), "channel": meta.get("channel")}
+        ctx.run["creator"] = ctx.args.creator or "other"
+        return
+    order = creator_order(ctx)
+    ctx.log("creator order:", order)
+    bykey = {c["key"]: c for c in cfg["creators"]}
+    label = "VOD" if (cfg.get("topic") or {}).get("pending") or (cfg.get("topic") or {}).get("any") else f"{cfg['topic']['name']} VOD"
+    for i, key in enumerate(order):
+        ctx.log(f"searching {bykey[key]['name']} for an unused {label}")
+        v = choose_vod(ctx, candidates_for(ctx, bykey[key]), used_ids)
+        if v:
+            ctx.run["vod"] = v; ctx.run["creator"] = key
+            if i > 0:
+                ctx.issue(f"No unused {label} from {bykey[order[0]]['name']}; used {bykey[key]['name']} instead.")
+            return
+    for name in cfg.get("fallback_streamers", []):
+        ctx.log(f"fallback: searching {name}")
+        ents = []
+        # With no topic, search generic long-stream queries rather than inventing a subject.
+        qs = [] if (cfg.get("topic") or {}).get("pending") else (cfg.get("topic") or {}).get("search_queries") or []
+        qs = qs or ["full stream", "live stream VOD"]
+        for q in qs:
+            ents += flat_list(ctx, f"ytsearch10:{name} {q}", 10)
+        v = choose_vod(ctx, ents, used_ids)
+        if v:
+            ctx.run["vod"] = v; ctx.run["creator"] = "other"
+            ctx.issue(f"FLAG: neither main creator had an unused {label}; used {v.get('channel')} instead.")
+            return
+    raise RuntimeError("No unused VOD found for any creator")
+
+
+# ----------------------------------------------------------------------------- stage: fetch
+def st_fetch(ctx):
+    v = ctx.run["vod"]; src = f"{ctx.wdir}/src"; os.makedirs(src, exist_ok=True)
+    mc = ctx.cfg.get("max_comments", 400)
+    for cl in clients(ctx.cfg):
+        if find_json3(src, v["id"]) and os.path.exists(f"{src}/{v['id']}.info.json"):
+            break
+        ea = f"youtube:max_comments={mc},all,0" + (f";player_client={cl}" if cl != "default" else "")
+        cmd = ytdlp_base(ctx.cfg) + ["--skip-download", "--write-info-json", "--write-auto-subs", "--write-subs",
+                                     "--sub-langs", "en.*,en", "--sub-format", "json3", "--write-comments",
+                                     "--extractor-args", ea, "-o", f"{src}/%(id)s.%(ext)s", v["url"]]
+        r = run_cmd(cmd, timeout=1800, log=ctx.log)
+        if r.returncode != 0:
+            ctx.log(f"  fetch with {cl} failed: {r.stderr.strip()[-300:]}")
+    j3 = find_json3(src, v["id"])
+    if not j3:
+        raise RuntimeError("NO_TRANSCRIPT: YouTube has no English captions for this VOD (yet)")
+    with open(f"{src}/{v['id']}.info.json") as f:
+        info = json.load(f)
+    chapters = [
+        {"start": float(c.get("start_time") or 0.0), "title": str(c.get("title") or "").strip()}
+        for c in (info.get("chapters") or []) if c.get("title")
+    ]
+    ctx.run["fetch"] = {"json3": j3, "info": f"{src}/{v['id']}.info.json", "comments": len(info.get("comments") or []),
+                        "width": info.get("width"), "height": info.get("height"), "chapters": chapters}
+    ctx.log(f"  transcript {os.path.basename(j3)}, {ctx.run['fetch']['comments']} comments, {len(chapters)} chapters")
+
+    # Best-effort live chat replay for livestreams
+    if ctx.cfg.get("use_live_chat", True) and not ctx.args.mock_llm and (info.get("was_live") or info.get("live_status") in ("was_live", "post_live")):
+        chat_bins_path = f"{src}/{v['id']}.chat_bins.json"
+        if not os.path.exists(chat_bins_path):
+            try:
+                cmd = ytdlp_base(ctx.cfg) + ["--skip-download", "--write-subs", "--sub-langs", "live_chat",
+                                             "-o", f"{src}/%(id)s.%(ext)s", v["url"]]
+                run_cmd(cmd, timeout=180, log=ctx.log)
+                lc_hits = sorted(glob.glob(f"{src}/{v['id']}*.live_chat.json"))
+                if lc_hits:
+                    chat_data = signals.parse_live_chat(lc_hits[0], vod_dur=v.get("duration") or info.get("duration"))
+                    with open(chat_bins_path, "w") as f:
+                        json.dump(chat_data, f)
+                    ctx.log(f"  live chat: {chat_data.get('total_msgs', 0)} messages across {len(chat_data.get('bins', {}))} bins")
+                    for lc_f in lc_hits:
+                        os.remove(lc_f)
+            except Exception as ex:
+                ctx.log(f"  live chat skipped: {ex}")
+        if os.path.exists(chat_bins_path):
+            ctx.run["fetch"]["chat_bins"] = chat_bins_path
+
+    # Best-effort lightweight audio energy profile (downloads worstaudio, extracts RMS dB, deletes audio file)
+    if ctx.cfg.get("use_audio_energy", True) and not ctx.args.mock_llm:
+        ae_path = f"{src}/{v['id']}.audio_energy.json"
+        if not os.path.exists(ae_path):
+            aud_files = []
+            try:
+                for cl in clients(ctx.cfg):
+                    cmd = ytdlp_base(ctx.cfg, cl) + ["-f", "worstaudio[ext=m4a]/worstaudio",
+                                                     "-o", f"{src}/{v['id']}.audio.%(ext)s", v["url"]]
+                    r = run_cmd(cmd, timeout=600, log=ctx.log)
+                    aud_files = [p for p in glob.glob(f"{src}/{v['id']}.audio.*") if not p.endswith(".part")]
+                    if r.returncode == 0 and aud_files:
+                        break
+                if aud_files:
+                    prof = signals.extract_audio_energy(aud_files[0], bin_s=1.0)
+                    with open(ae_path, "w") as f:
+                        json.dump(prof, f)
+                    ctx.log(f"  audio energy: median {prof['median_db']} dB, {len(prof['spikes'])} loud spikes")
+            except Exception as ex:
+                ctx.log(f"  audio energy skipped: {ex}")
+            finally:
+                for af in glob.glob(f"{src}/{v['id']}.audio.*"):
+                    try:
+                        os.remove(af)
+                    except OSError:
+                        pass
+        if os.path.exists(ae_path):
+            ctx.run["fetch"]["audio_energy"] = ae_path
+
+
+def find_json3(src, vid):
+    hits = sorted(glob.glob(f"{src}/{vid}*.json3"))
+    for pref in (".en-orig.", ".en."):
+        for h in hits:
+            if pref in h:
+                return h
+    return hits[0] if hits else None
+
+
+# ----------------------------------------------------------------------------- stage: pick
+def transcript_lines(j3, window=6.0):
+    """[(t, text, is_music)] grouped into ~window-second lines."""
+    with open(j3) as f:
+        ev = json.load(f).get("events", [])
+    raw = []
+    for e in ev:
+        segs = e.get("segs")
+        if not segs:
+            continue
+        txt = "".join(s.get("utf8", "") for s in segs).replace("\n", " ").strip()
+        if txt:
+            raw.append((e.get("tStartMs", 0) / 1000.0, txt))
+    lines = []; cur_t = None; buf = []
+    for t, txt in raw:
+        if cur_t is None:
+            cur_t = t
+        if t - cur_t >= window and buf:
+            s = " ".join(buf); lines.append((cur_t, s, bool(re.search(r"\[(music|музыка)\]", s, re.I))))
+            cur_t = t; buf = []
+        buf.append(txt)
+    if buf:
+        s = " ".join(buf); lines.append((cur_t, s, bool(re.search(r"\[(music|музыка)\]", s, re.I))))
+    return lines
+
+
+TS_RE = re.compile(r"(?<![\d:])(?:(\d{1,2}):)?(\d{1,2}):(\d{2})(?![\d:])")
+
+
+def timestamp_comments(info_path, vod_dur):
+    out = []
+    with open(info_path) as f:
+        comments = json.load(f).get("comments") or []
+    for c in comments:
+        txt = c.get("text") or ""
+        for m in TS_RE.finditer(txt):
+            sec = int(m.group(1) or 0) * 3600 + int(m.group(2)) * 60 + int(m.group(3))
+            if 0 < sec <= (vod_dur or 10 ** 6):
+                out.append({"t": sec, "likes": c.get("like_count") or 0, "text": re.sub(r"\s+", " ", txt)[:160]})
+    return out
+
+
+def music_frac(lines, s, e):
+    win = [x for x in lines if s - 3 <= x[0] <= e]
+    return (sum(1 for x in win if x[2]) / len(win)) if win else 0.0
+
+
+def make_chunks(ctx, lines, tcs):
+    cfg = ctx.cfg["llm"]; span = cfg.get("chunk_minutes", 50) * 60
+    budget = cfg.get("max_prompt_tokens", 20000) - 3500  # instructions + comments + headroom
+    chunks = []; cur = []; c0 = None
+    for ln in lines:
+        if c0 is None:
+            c0 = ln[0]
+        text = f"[{hms(ln[0])}] {ln[1]}"
+        cur_tok = sum(llmmod.est_tokens(x) for x in cur)
+        if cur and (ln[0] - c0 >= span or cur_tok + llmmod.est_tokens(text) > budget):
+            chunks.append({"start": c0, "end": ln[0], "lines": cur}); cur = []; c0 = ln[0]
+        cur.append(text)
+    if cur:
+        chunks.append({"start": c0, "end": lines[-1][0] + 6, "lines": cur})
+    for ch in chunks:
+        inside = [c for c in tcs if ch["start"] <= c["t"] < ch["end"]]
+        ch["heat"] = len(inside) + sum(min(c["likes"], 50) for c in inside) / 25.0
+        ch["comments"] = sorted(inside, key=lambda c: -c["likes"])[:25]
+    mx = ctx.cfg.get("max_chunks", 14)
+    if len(chunks) > mx:  # very long VOD: scan the chunks viewers talk about most
+        keep = sorted(sorted(range(len(chunks)), key=lambda i: -chunks[i]["heat"])[:mx])
+        ctx.log(f"  {len(chunks)} chunks > max_chunks {mx}; scanning hottest {mx}")
+        chunks = [chunks[i] for i in keep]
+    return chunks
+
+
+TITLE_EXAMPLES = [
+    "He Prayed Before Pressing Start", "His Internet Died at the Worst Time", "It Was Her AI Bot the Whole Time",
+    "He Picked the Wrong Guy", "Why You Staring At Me", "He Just Jumped In the Water", "Should've Stayed in the Swamp",
+    "This Parrot Is Unhinged", "I Was Gonna Spare Him"]
+
+
+def sys_prompt(ctx):
+    t = ctx.cfg["topic"]
+    about = t["name"] if t.get("name") and not t.get("pending") and not t.get("any") else "whatever this video is about"
+    return (f"You are a top short-form video editor who has cut thousands of viral clips for YouTube Shorts, "
+            f"TikTok and Reels. Topic: {about}. You think like a viewer scrolling fast: only big reactions, chaos, "
+            f"funny lines and clear payoffs survive. You only answer with a single JSON object, no prose.\n")
+
+CHUNK_SCHEMA = {"type": "object", "properties": {"candidates": {"type": "array", "items": {"type": "object", "properties": {
+    "start": {"type": "string"}, "end": {"type": "string"}, "score": {"type": "integer"}, "why": {"type": "string"},
+    "has_music_risk": {"type": "boolean"}, "on_topic": {"type": "boolean"}},
+    "required": ["start", "end", "score", "why", "has_music_risk", "on_topic"]}}}, "required": ["candidates"]}
+
+
+def chunk_prompt(ctx, ch):
+    t = ctx.cfg["topic"]; c = ctx.cfg
+    com = "\n".join(f"- [{hms(x['t'])}] ({x['likes']} likes) {x['text']}" for x in ch["comments"]) or "(none)"
+    about = t["name"] if t.get("name") and not t.get("pending") and not t.get("any") else None
+    topic_line = (f"- be about {about} (on_topic=false if it is a different subject, just chatting, sponsor, intro/outro),"
+                  if about else
+                  "- be on the actual subject of this video (on_topic=false if it is just chatting, a sponsor, intro/outro),")
+    chap_line = ("\nCHAPTERS IN THIS PART: " + "; ".join(ch["chapters"])) if ch.get("chapters") else ""
+    return f"""Below is part of an auto-generated transcript of {topic_phrase(ctx)}, from {hms(ch['start'])} to {hms(ch['end'])}.
+Lines are "[H:MM:SS] words". "[Music]" means music was playing.
+Tags like [LOUD], [SCREAM/PEAK], and [CHAT SPIKE xN] mark real audio volume spikes and live-chat bursts — strong clues that something big happened there.{chap_line}
+
+Find the 0-4 STRONGEST moments in this part that would make a viral ~{c['clip_target_s']}s vertical clip.
+A moment must:
+{topic_line}
+- be a complete mini-story with a clear payoff: a big reaction, a twist, a reveal or a punchline,
+- grab attention in its first second,
+- be driven by the creator (yelling, jokes, shock, panic, celebrating), not just background dialogue with no reaction.
+  Plain cutscene or background dialogue with no creator reaction scores 4 or lower.
+Great signals: sudden shouting or swearing, [SCREAM/PEAK], [CHAT SPIKE], "bro", "no way", "chat", laughing, a fail or a win, a ridiculous situation.
+- have NO music audible. {t.get('music_notes', '')} Set has_music_risk=true if there is any doubt.
+Viewer comments with timestamps are strong hints of great moments.
+If nothing here is genuinely strong, return an empty list. Quality over quantity.
+
+start/end: "H:MM:SS" absolute stream times, end - start between 15 and 60 seconds (the editor will tighten it).
+score: 1-10 (10 = would go viral).
+
+Reply with ONLY this JSON:
+{{"candidates":[{{"start":"H:MM:SS","end":"H:MM:SS","score":8,"why":"one sentence","has_music_risk":false,"on_topic":true}}]}}
+
+VIEWER COMMENTS WITH TIMESTAMPS IN THIS PART:
+{com}
+
+TRANSCRIPT:
+""" + "\n".join(ch["lines"])
+
+
+def validate_chunk(ch):
+    def v(obj):
+        if not isinstance(obj, dict) or not isinstance(obj.get("candidates"), list):
+            raise ValueError('expected {"candidates": [...]}')
+        good = []
+        for c in obj["candidates"][:6]:
+            try:
+                s, e = parse_t(c["start"]), parse_t(c["end"])
+            except Exception:
+                continue
+            if not (ch["start"] - 30 <= s < e <= ch["end"] + 90) or not (8 <= e - s <= 120):
+                continue
+            good.append({"start": s, "end": e, "score": int(c.get("score") or 5), "why": str(c.get("why", ""))[:300],
+                         "has_music_risk": bool(c.get("has_music_risk")), "on_topic": c.get("on_topic", True) is not False})
+        if obj["candidates"] and not good:
+            raise ValueError("no candidate had valid start/end times inside this transcript part")
+        return good
+    return v
+
+
+def mock_chunk(ch, lines, tcs, target):
+    """Heuristic stand-in for the model (test mode): comment hot spots + shouty transcript lines."""
+    def fn():
+        cand = []
+        for c in ch["comments"][:3]:
+            cand.append(c["t"])
+        for t, txt, mus in lines:
+            if ch["start"] <= t < ch["end"] and not mus and (txt.count("!") or re.search(r"\b(bro|yo|what|no way|oh my)\b", txt, re.I)):
+                cand.append(t)
+            if len(cand) >= 6:
+                break
+        outl = []; last = -999
+        for t in sorted(set(cand)):
+            if t - last < 60:
+                continue
+            last = t
+            outl.append({"start": hms(max(ch["start"], t - 5)), "end": hms(max(ch["start"], t - 5) + target + 6),
+                         "score": 7, "why": "mock pick", "has_music_risk": False, "on_topic": True})
+        return {"candidates": outl[:4]}
+    return fn
+
+
+FINAL_SCHEMA = {"type": "object", "properties": {"clips": {"type": "array", "items": {"type": "object", "properties": {
+    "id": {"type": "integer"}, "start": {"type": "string"}, "end": {"type": "string"},
+    "open_flash": {"type": ["string", "null"]}, "title": {"type": "string"}, "hook": {"type": "string"},
+    "desc": {"type": "string"}, "tags": {"type": "array", "items": {"type": "string"}}},
+    "required": ["id", "start", "end", "open_flash", "title", "hook", "desc", "tags"]}}}, "required": ["clips"]}
+
+
+def creator_display_name(ctx):
+    return (creator_cfg(ctx).get("name") or (ctx.run.get("vod") or {}).get("channel") or "").strip()
+
+
+def final_prompt(ctx, cands, lines, n, exclude_titles):
+    t = ctx.cfg["topic"]; c = ctx.cfg
+    rows = []
+    for i, cd in enumerate(cands):
+        ex = " ".join(x[1] for x in lines if cd["start"] - 3 <= x[0] <= cd["end"] + 3)[:450]
+        vtxt = f" [visual {cd['visual_score']}/10: {cd['visual_note']}]" if cd.get("visual_score") is not None else ""
+        rows.append(f"#{i} [{hms(cd['start'])}-{hms(cd['end'])}] score {cd['score']}{vtxt}: {cd['why']}\n   transcript: {ex}")
+    tn = t['name']; anyt = bool(t.get("any") or t.get("pending"))
+    good = list(TITLE_EXAMPLES)
+    mention = ("" if anyt else f"\n    * Mention {tn} in about 1 of every 3 titles (end of the title reads best), never in all of them.")
+    cname = creator_display_name(ctx) if c.get("include_creator_name", True) else ""
+    if cname:
+        name_rule = (f"use the creator's name ({cname}) in most titles for recognition and search "
+                     f"(e.g. \"{cname} Lost It Over Gas Prices\"), or \"He\" when it flows better")
+    else:
+        name_rule = 'about the creator as "He" (never his name)'
+    bad = "Character Dialogue Is Surprisingly Tense; NPC Thinks He's Racist Chaos Ensues; Funny Stream Moment"
+    hooks = "HE PRAYED BEFORE PRESSING START; $3.2M CAR CAUGHT FIRE; WAIT FOR THE MIRROR"
+    excl = ("\nTitles already used today (do not reuse): " + "; ".join(exclude_titles)) if exclude_titles else ""
+    return f"""These are candidate moments from {topic_phrase(ctx)}. Choose the {n} BEST, ranked best first.
+Rules:
+- Each clip {c['clip_min_s']}-{c['clip_max_s']} seconds (aim ~{c['clip_target_s']}s), a complete mini-story with a payoff (shorter is fine if complete). Rough start/end is enough; each clip is trimmed precisely afterwards.
+- Cold open: the first second MUST hook a scrolling viewer. Whenever the first 3 seconds are calm setup and the big scream/payoff happens later, set open_flash to the "H:MM:SS" time of that ~1 second payoff flash (inside the clip) to tease first, else null.
+- No two clips may overlap in time. Skip anything with music or in-game radio.
+- title: the posting title. Write it like a viral Shorts title, NOT a description:
+    * Title Case, 3-9 words, under 60 characters, {name_rule}, past or present tense story.
+    * Create a curiosity gap or tease the payoff without spoiling it. Specific beats generic.{mention}
+    * No "NPC", "character dialogue", "moment", "chaos ensues", "hilarious", "funny", "surprisingly", "epic" or colons.
+    GOOD examples (match this style): {'; '.join(good)}
+    BAD examples (never write like this): {bad}
+- hook: 3-6 word ALL CAPS line shown on screen at the top for the first few seconds. It sets up stakes or curiosity; it must NOT repeat or paraphrase the title.
+    GOOD: {hooks}
+- desc: 1-2 short sentences that tease the clip in a casual voice. No links, no "the streamer".
+- tags: 5-8 hashtags. Always include {' '.join(t['required_hashtags'])}. Pick the rest ONLY from: {' '.join(t.get('suggested_hashtags', []))}
+    plus at most one specific tag about the clip (e.g. #fail, #prank). Never tag other games or consoles.{excl}
+
+Reply with ONLY this JSON:
+{{"clips":[{{"id":0,"start":"H:MM:SS","end":"H:MM:SS","open_flash":null,"title":"...","hook":"...","desc":"...","tags":["#shorts","..."]}}]}}
+
+CANDIDATES:
+""" + "\n".join(rows)
+
+
+def validate_final(cands):
+    def v(obj):
+        if not isinstance(obj, dict) or not isinstance(obj.get("clips"), list) or not obj["clips"]:
+            raise ValueError('expected {"clips": [...]} with at least one clip')
+        out = []
+        for c in obj["clips"]:
+            try:
+                i = int(c["id"]); cd = cands[i]
+                s, e = parse_t(c.get("start", cd["start"])), parse_t(c.get("end", cd["end"]))
+                fl = parse_t(c["open_flash"]) if c.get("open_flash") not in (None, "", "null") else None
+            except Exception:
+                continue
+            if not (cd["start"] - 20 <= s < e <= cd["end"] + 20):
+                s, e = cd["start"], cd["end"]
+            if not str(c.get("title", "")).strip():
+                continue
+            out.append({"cand": i, "start": s, "end": e, "flash": fl, "title": str(c["title"]), "hook": str(c.get("hook", "")),
+                        "desc": str(c.get("desc", "")), "tags": c.get("tags") or []})
+        if not out:
+            raise ValueError("no clip referenced a valid candidate id with a title")
+        return out
+    return v
+
+
+def mock_final(cands, n):
+    def fn():
+        order = sorted(range(len(cands)), key=lambda i: -cands[i]["score"])[:n]
+        return {"clips": [{"id": i, "start": hms(cands[i]["start"]), "end": hms(cands[i]["end"]),
+                           "open_flash": hms(cands[i]["end"] - 4) if k == 0 else None,
+                           "title": f"Test: He Did WHAT? Moment {k + 1}" if k % 2 == 0 else "This Mock Title Is Deliberately Far Too Long To Fit In The Seventy Character Limit Ok",
+                           "hook": "this hook has way too many words in it for sure" if k == 1 else "HE DID WHAT",
+                           "desc": "Mock description, see https://example.com for more.",
+                           "tags": ["gaming", "#fyp"]} for k, i in enumerate(order)]}
+    return fn
+
+
+def clean_title(t, taken):
+    raw = re.sub(r"\s+", " ", t).strip().strip('"').strip()
+    punct = "?" if "?" in raw else ""
+    s = re.sub(FORBIDDEN, "", raw)
+    s = re.sub(r"[\x00-\x1f#]", "", s)
+    s = re.sub(r"\s+", " ", s).strip(" .-")
+    if len(s) > 69:
+        s = s[:69].rsplit(" ", 1)[0].strip(" .-,")
+    base = s or "Clip"; k = 2
+    while s.lower() in {x.lower() for x in taken}:
+        s = f"{base} {k}"; k += 1
+    note = f"{s}{punct}" if punct else None
+    return s, note
+
+
+def clean_hook(h, title):
+    w = re.sub(r"[{}\\]", "", h).upper().split()
+    if len(w) < 3:
+        w = re.sub(FORBIDDEN, "", title).upper().split()
+    return " ".join(w[:7])
+
+
+def clean_tags(tags, cfg):
+    req = cfg["topic"]["required_hashtags"]; sug = cfg["topic"].get("suggested_hashtags", [])
+    out = []
+
+    def add(tg):
+        tg = "#" + re.sub(r"[^\w]", "", str(tg).lstrip("#"))
+        if len(tg) > 1 and tg.lower() not in {x.lower() for x in out}:
+            out.append(tg)
+    banned = {b.lower().lstrip('#') for b in cfg["topic"].get("banned_hashtags", [])}
+    for tg in list(req) + list(tags):
+        if str(tg).lower().lstrip('#') in banned:
+            continue
+        add(tg)
+    for tg in sug:
+        if len(out) >= 5:
+            break
+        add(tg)
+    return out[:8]
+
+
+def clean_desc(d):
+    d = re.sub(r"https?://\S+|www\.\S+", "", d)
+    d = re.sub(r"\s+", " ", d).strip()
+    sents = re.split(r"(?<=[.!?])\s+", d)
+    return " ".join(sents[:2]).strip()
+
+
+def fit_duration(s, e, flash, cfg, vod_dur):
+    lo, hi, tgt = cfg["clip_min_s"], cfg["clip_max_s"], cfg["clip_target_s"]
+    extra = 1.0 if flash is not None else 0.0
+    d = e - s + extra
+    if d > hi:
+        s = e - (tgt - extra)  # keep the payoff (end), trim the setup
+    elif d < lo:
+        need = (tgt - extra) - (e - s)
+        s = max(0.0, s - need * 0.4); e = min(vod_dur or 10 ** 7, s + tgt - extra)
+    if flash is not None and not (s + 3 <= flash <= e - 1.0):
+        flash = None
+    return round(s, 2), round(e, 2), (round(flash, 2) if flash is not None else None)
+
+
+TITLE_SCHEMA = {"type": "object", "properties": {"title": {"type": "string"}, "hook": {"type": "string"},
+    "desc": {"type": "string"}, "tags": {"type": "array", "items": {"type": "string"}}},
+    "required": ["title", "hook", "desc", "tags"]}
+
+
+def clip_transcript(lines, p, pad=2.0):
+    lo = min(p["start"], p["flash"] if p.get("flash") is not None else p["start"])
+    return " ".join(x[1] for x in lines if lo - pad <= x[0] <= p["end"] + 0.5)[:1500]
+
+
+_VOCAB = None
+INFORMAL = {"okay", "ok", "yeah", "yep", "nope", "nah", "wow", "bro", "dude", "gonna", "wanna", "gotta", "lol", "omg", "wtf", "yall", "hey", "huh", "ugh", "whoa", "aint", "kinda", "gotcha", "wifi", "tiktok", "youtube", "instagram", "chat", "stream", "streamer", "viral", "clip", "clips", "shorts", "meme", "prank", "fail", "epic", "nope", "ya"}  # words the 1934 system dictionary lacks
+
+
+def _vocab():
+    global _VOCAB
+    if _VOCAB is None:
+        try:
+            with open("/usr/share/dict/words", errors="ignore") as f:
+                _VOCAB = {w.strip().lower() for w in f} | INFORMAL
+        except OSError:
+            _VOCAB = set(INFORMAL)
+    return _VOCAB
+
+
+def _toks(text):
+    return re.findall(r"[A-Za-z][A-Za-z']*|\d+", text or "")
+
+
+def _norm(w):
+    return re.sub(r"'s$", "", w.lower()).replace("'", "")
+
+
+def _is_common(w):
+    """Ordinary English word (dictionary, with simple endings stripped), so it never counts as a proper noun."""
+    V = _vocab()
+    cands = {w}
+    for suf, add in (("s", ""), ("es", ""), ("ed", ""), ("ed", "e"), ("d", ""), ("ing", ""), ("ing", "e"), ("ly", ""), ("er", ""), ("ers", ""), ("ier", "y"), ("ied", "y"), ("ies", "y")):
+        if w.endswith(suf) and len(w) > len(suf) + 1:
+            b = w[:-len(suf)] + add
+            cands.add(b)
+            if len(b) > 2 and b[-1] == b[-2]:
+                cands.add(b[:-1])  # stopped -> stopp -> stop
+    return bool(cands & V)
+
+
+def ungrounded_terms(ctx, p, lines, texts):
+    """Terms in the generated title/hook/desc that appear neither in this clip's transcript nor in the source video's
+    title/description/channel: unknown words/acronyms (GTA, a car or person name) plus the configured topic's own words."""
+    v = ctx.run.get("vod") or {}; info = vod_info(ctx)
+    ground = " ".join([clip_transcript(lines, p), v.get("title") or "", info.get("title") or "", (info.get("description") or "")[:1500],
+                       v.get("channel") or "", info.get("channel") or "", " ".join(info.get("tags") or [])])
+    gset = {_norm(t) for t in _toks(ground)}; glist = sorted(gset)
+    bad = []
+    for t in _toks(" ".join(texts)):
+        n = _norm(t)
+        if t.isdigit() or len(n) < 3 or n in gset or n in bad or _is_common(n):
+            continue
+        if difflib.get_close_matches(n, glist, n=1, cutoff=0.8):  # spelling variants (Konigsegg / Koenigsegg)
+            continue
+        bad.append(n)
+    tp = ctx.cfg["topic"]
+    if not tp.get("any"):
+        mine = " ".join(texts).lower(); gl = ground.lower()
+        for k in [tp["name"]] + list(tp.get("keywords", [])):
+            if _kw_hit([k], mine) and not _kw_hit([k], gl) and k.lower() not in bad:
+                bad.append(k.lower())
+    return bad
+
+
+_HOOK_STOP = {"the", "a", "an", "to", "in", "on", "of", "for", "and", "or", "is", "was", "it", "he", "she", "they", "his", "her", "this", "that", "with", "at"}
+
+
+def hook_too_similar(hook, title):
+    """True when the hook text just repeats or paraphrases the posting title."""
+    hl = re.sub(r"[^a-z0-9 ]", " ", (hook or "").lower()).split()
+    tl = re.sub(r"[^a-z0-9 ]", " ", (title or "").lower()).split()
+    hset = {w for w in hl if w not in _HOOK_STOP and len(w) > 1}
+    tset = {w for w in tl if w not in _HOOK_STOP and len(w) > 1}
+    if not hset or not tset:
+        return False
+    hs = " ".join(hl); ts = " ".join(tl)
+    if hs in ts or ts in hs:
+        return True
+    jacc = len(hset & tset) / float(len(hset | tset))
+    return jacc >= 0.6
+
+
+def title_prompt(ctx, p, lines, taken, avoid=None, hook_dup=False):
+    """One clip at a time: the model sees ONLY this clip's transcript, so its text can't drift to another clip."""
+    t = ctx.cfg["topic"]; tn = t["name"]; anyt = bool(t.get("any") or t.get("pending"))
+    good = list(TITLE_EXAMPLES)
+    mention = "" if anyt else f"\n  * You may mention {tn} at the end of the title, but only if it reads naturally (about 1 in 3 clips)."
+    what = topic_phrase(ctx)
+    vtitle = (ctx.run.get("vod") or {}).get("title") or ""
+    cname = creator_display_name(ctx) if ctx.cfg.get("include_creator_name", True) else ""
+    if cname:
+        name_rule = (f"use the creator's name ({cname}) in most titles for recognition and search "
+                     f"(e.g. \"{cname} Lost It Over Gas Prices\"), or \"He\" when it flows better")
+    else:
+        name_rule = 'about the streamer as "He" (never his name)'
+    notes = []
+    if avoid:
+        notes.append(f"it named things not in this clip ({', '.join(avoid)}) — use only things said in the transcript or source video title")
+    if hook_dup:
+        notes.append("your hook duplicated the title — write a distinct, punchy hook that sets up stakes or curiosity without repeating the title words")
+    redo = ("\nYOUR PREVIOUS DRAFT WAS REJECTED: " + "; ".join(notes) + ".\n") if notes else ""
+    hooks = "HE PRAYED BEFORE PRESSING START; $3.2M CAR CAUGHT FIRE; WAIT FOR THE MIRROR"
+    excl = ("\nTitles already used today (do not reuse or closely copy): " + "; ".join(taken)) if taken else ""
+    return f"""Write the posting text for ONE short clip from {what}.
+Everything you write must describe what actually happens in THIS clip's transcript below. Do not invent events, people, numbers or objects that are not in it.
+GROUNDING: every name, brand, car, game, place, number and object in the title, hook and desc must be said in the transcript below or appear in the source video title. Never add a game or subject that is not in them, and do not use outside knowledge.
+SOURCE VIDEO TITLE (context only): {vtitle}
+{redo}
+CLIP TRANSCRIPT ({hms(p['start'])}-{hms(p['end'])}, auto-captions, [ __ ] = bleeped word):
+{clip_transcript(lines, p)}
+
+Rules:
+- title: viral Shorts title, NOT a description. Title Case, 3-9 words, under 60 characters, {name_rule}.
+  * Curiosity gap or tease the payoff from THIS transcript without spoiling it. Specific beats generic.{mention}
+  * No "NPC", "character dialogue", "moment", "chaos ensues", "hilarious", "funny", "surprisingly", "epic" or colons.
+  GOOD style examples (style only, not content): {'; '.join(good)}
+- hook: 3-6 word ALL CAPS line shown on screen for the first few seconds. Sets up stakes or curiosity; must NOT repeat the title. Style: {hooks}
+- desc: 1-2 short casual sentences teasing THIS clip. No links, no "the streamer".
+- tags: 5-8 hashtags. Always include {' '.join(t['required_hashtags'])}. Pick the rest ONLY from: {' '.join(t.get('suggested_hashtags', []))}
+  plus at most one specific tag about the clip. Never tag other games or consoles.{excl}
+
+Reply with ONLY this JSON: {{"title":"...","hook":"...","desc":"...","tags":["#shorts","..."]}}"""
+
+
+def validate_title(obj):
+    if not isinstance(obj, dict) or not str(obj.get("title", "")).strip():
+        raise ValueError('expected {"title": ..., "hook": ..., "desc": ..., "tags": [...]}')
+    return obj
+
+
+def title_picks(ctx, picks, lines, only=None):
+    """Per-clip titling pass (replaces the batch titles from pick_final, which drifted between clips).
+    Each result is grounding-checked (ungrounded_terms) and hook-dedup checked; failures retry once."""
+    taken = [p["title"] for p in picks if only is not None and p["n"] not in only]
+    j_eff = ctx.cfg["llm"].get("judgment_reasoning_effort")
+    for p in picks:
+        if only is not None and p.get("n") not in only:
+            continue
+        g = None; avoid = None; hook_dup = False; best = None; bad = []
+        for attempt in (1, 2):
+            try:
+                g = ctx.llm.chat_json("title_clip", sys_prompt(ctx), title_prompt(ctx, p, lines, taken, avoid, hook_dup), validate_title,
+                                      schema=TITLE_SCHEMA, mock_fn=lambda p=p: {"title": p["title"], "hook": p["hook"], "desc": p["desc"], "tags": p["tags"]},
+                                      reasoning_effort=j_eff)
+            except llmmod.LLMError as e:
+                if best is None:
+                    ctx.issue(f"titling {hms(p['start'])} kept batch title: {e}"); taken.append(p["title"]); g = None
+                else:
+                    g = best[1]; bad = best[2]
+                break
+            bad = [] if ctx.args.mock_llm else ungrounded_terms(ctx, p, lines, [str(g.get("title", "")), str(g.get("hook", "")), str(g.get("desc", ""))])
+            hook_dup = False if ctx.args.mock_llm else hook_too_similar(str(g.get("hook", "")), str(g.get("title", "")))
+            if not bad and not hook_dup:
+                break
+            if bad:
+                ctx.log(f"  title {p.get('n', '?')}: '{g.get('title')}' names terms not in this clip or the video title: {bad}" + (" - retrying once" if attempt == 1 else ""))
+            if hook_dup:
+                ctx.log(f"  title {p.get('n', '?')}: hook '{g.get('hook')}' repeats title" + (" - retrying once" if attempt == 1 else ""))
+            pen = len(bad) + (1 if hook_dup else 0)
+            if best is None or pen < best[0]:
+                best = (pen, g, bad)
+            avoid = bad or None
+        else:
+            if best and best[0] <= len(bad) + (1 if hook_dup else 0):
+                g, bad = best[1], best[2]
+        if g is None:
+            continue
+        title, note = clean_title(g["title"], taken)
+        invalidate_render(p)  # the hook/title are burned into the video and name the file: re-render
+        p.update({"title": title, "title_note": note, "hook": clean_hook(str(g.get("hook", "")), title),
+                  "desc": clean_desc(str(g.get("desc", ""))) or title + ".", "tags": clean_tags(g.get("tags") or [], ctx.cfg),
+                  "titled": "per_clip"})
+        p.pop("title_flags", None)
+        if bad:
+            p["title_flags"] = bad
+            ctx.issue(f"clip {p.get('n', '?')} title '{title}' may name things not in the clip: {', '.join(bad)}")
+        taken.append(title)
+        ctx.log(f"  title {p.get('n', '?')} {hms(p['start'])} '{title}' / {p['hook']}")
+        ctx.save()
+
+
+# ----------------------------------------------------------------------------- per-clip trim (complete beginning/end)
+def caption_words(j3):
+    """[(t_seconds, word)] from json3 word timings (auto-captions)."""
+    out = []
+    with open(j3) as f:
+        events = json.load(f).get("events", [])
+    for e in events:
+        t0 = e.get("tStartMs", 0)
+        for sg in e.get("segs") or []:
+            w = sg.get("utf8", "").strip()
+            if w and w != "\n":
+                out.append(((t0 + sg.get("tOffsetMs", 0)) / 1000.0, w))
+    out.sort(key=lambda x: x[0])
+    return out
+
+
+def fine_text(words, a, b, gap=0.6, maxw=10):
+    """Transcript with a timestamp per short phrase (breaks at pauses), so the model can place cuts precisely."""
+    rows = []; cur = []; t0 = None; last = None
+    for t, w in words:
+        if t < a or t > b:
+            continue
+        if cur and (t - last >= gap or len(cur) >= maxw):
+            rows.append(f"[{t0:.1f}] {' '.join(cur)}" + ("   (pause)" if t - last >= 1.5 else "")); cur = []
+        if not cur:
+            t0 = t
+        cur.append(w); last = t
+    if cur:
+        rows.append(f"[{t0:.1f}] {' '.join(cur)}")
+    return "\n".join(rows)
+
+
+TRIM_SCHEMA = {"type": "object", "properties": {"start": {"type": "number"}, "end": {"type": "number"},
+    "story": {"type": "string"}}, "required": ["start", "end", "story"]}
+
+
+def trim_prompt(ctx, p, words, a, b):
+    c = ctx.cfg
+    return f"""You are trimming ONE short vertical clip from a livestream so it plays as a complete little story.
+The transcript below covers {a:.0f}s to {b:.0f}s (absolute stream seconds). Each line starts with [seconds] = when that phrase begins.
+The rough clip is about {p.get('rough', [p['start'], p['end']])[0]:.0f}s to {p.get('rough', [p['start'], p['end']])[1]:.0f}s. Why it was picked: {p.get('why', '')}
+
+Pick exact start and end times (in seconds, copied from the [seconds] markers) so that:
+- START right on the trigger line or action (no dead chatter or long setup; jump right into the tension). Never start mid-sentence. Prefer starting right after a pause.
+- END sharply right after the punchline or reaction peak lands (0.2s after the peak laugh/yell). Never trail off into dead air or end mid-sentence.
+- Length between {c['clip_min_s']} and {c['clip_max_s']} seconds. Shorter is better when the moment is punchy; never pad with unrelated talk.
+- story: one short sentence saying what happens from your start to your end.
+
+Reply with ONLY this JSON: {{"start": 1234.5, "end": 1260.1, "story": "..."}}
+
+TRANSCRIPT:
+{fine_text(words, a, b)}"""
+
+
+def snap_cuts(words, s, e, lo_lim, hi_lim):
+    """Move cuts into real pauses: start just before a phrase begins, end just after the last word lands."""
+    ww = [(t, w) for t, w in words if lo_lim - 5 <= t <= hi_lim + 5]
+    ts = [t for t, _ in ww]
+    if not ts:
+        return s, e
+    # sentence starts: after a word ending in . ? ! or a speaker change (>>), or after a 0.6 s pause
+    starts = [ts[k] for k in range(1, len(ww)) if re.search(r"[.?!]$", ww[k - 1][1]) or ww[k][1].startswith(">>")
+              or ts[k] - ts[k - 1] >= 1.2]
+    near = [t for t in starts if s - 4.0 <= t <= s + 2.0]
+    if near:
+        s = min(near, key=lambda t: abs(t - s) * (1.0 if t <= s else 1.5))
+    # start: first word at/after s (allow 0.4 s slack), then back off into the pause before it
+    i = next((k for k, t in enumerate(ts) if t >= s - 0.05), None)
+    if i is not None:
+        prev = ts[i - 1] if i > 0 else ts[i] - 2
+        s = ts[i] - 0.35 if ts[i] - prev >= 0.7 else ts[i] - 0.06
+    # end: last word before e, then run on briefly (up to 1.2 s) so the sentence finishes cleanly without trailing off
+    j = max((k for k, t in enumerate(ts) if t < e - 0.05), default=None)
+    if j is not None:
+        k = j
+        while k + 1 < len(ts) and ts[k + 1] - ts[k] < 0.45 and ts[k + 1] - ts[j] <= 1.2:
+            k += 1
+        nxt = ts[k + 1] if k + 1 < len(ts) else ts[k] + 2
+        e = min(ts[k] + 0.35, nxt - 0.08)
+    s = max(0.0, s)
+    return round(s, 2), round(e, 2)
+
+
+def _auto_flash_from_audio(p, audio_prof):
+    """Pick a ~1s cold-open flash from the loud peak in the second half when the clip starts calm."""
+    rms = (audio_prof or {}).get("rms_db") or []
+    if not rms:
+        return None
+    bin_s = float(audio_prof.get("bin_s") or 1.0)
+    med = float(audio_prof.get("median_db", -30.0))
+    s, e = p["start"], p["end"]
+    dur = e - s
+    if dur < 18.0:
+        return None
+    i0 = max(0, int(s // bin_s))
+    i_open = min(len(rms), max(i0 + 1, int((s + 2.5) // bin_s)))
+    open_db = sum(rms[i0:i_open]) / float(max(1, i_open - i0))
+    h0 = max(i_open, int((s + 0.45 * dur) // bin_s))
+    h1 = min(len(rms), int((e - 1.5) // bin_s))
+    if h1 <= h0:
+        return None
+    best_i = max(range(h0, h1), key=lambda idx: rms[idx])
+    peak_db = rms[best_i]
+    if peak_db >= open_db + 6.0 and peak_db >= med + 4.0:
+        return round(best_i * bin_s, 2)
+    return None
+
+
+def trim_picks(ctx, picks, j3, only=None, audio_prof=None):
+    cfg = ctx.cfg; lo_s, hi_s = cfg["clip_min_s"], cfg["clip_max_s"]
+    words = caption_words(j3); vdur = ctx.run["vod"].get("duration") or 10 ** 7
+    j_eff = cfg["llm"].get("judgment_reasoning_effort")
+    for idx, p in enumerate(picks):
+        if only is not None and p.get("n") not in only:
+            continue
+        rough = p.setdefault("rough", [p["start"], p["end"]])  # re-trims always start from the original pick
+        a = max(0.0, rough[0] - 20); b = min(vdur, rough[1] + 20)
+        try:
+            g = ctx.llm.chat_json("trim_clip", sys_prompt(ctx), trim_prompt(ctx, p, words, a, b),
+                                  lambda o: o if isinstance(o.get("start"), (int, float)) and isinstance(o.get("end"), (int, float)) else (_ for _ in ()).throw(ValueError("start/end must be numbers")),
+                                  schema=TRIM_SCHEMA, mock_fn=lambda p=p: {"start": p["start"], "end": p["end"], "story": "mock"},
+                                  reasoning_effort=j_eff)
+            s, e = float(g["start"]), float(g["end"])
+            if not (a - 1 <= s < e <= b + 1):
+                raise ValueError(f"times {s}-{e} outside {a:.0f}-{b:.0f}")
+        except Exception as ex:
+            ctx.log(f"  trim {p.get('n')} kept rough cut: {ex}"); s, e = rough; g = {}
+        if e - s > hi_s:
+            s = e - hi_s
+        if e - s < lo_s:
+            e = min(b, s + lo_s)
+        s, e = snap_cuts(words, s, e, a, b)
+        # never overlap neighbours
+        prev = picks[idx - 1] if idx > 0 else None; nxt = picks[idx + 1] if idx + 1 < len(picks) else None
+        if prev and s < prev["end"]:
+            s = prev["end"]
+        if nxt and e > nxt["start"]:
+            e = nxt["start"]
+        if e - s < lo_s - 2:
+            ctx.log(f"  trim {p.get('n')} too short after overlap fix; kept rough cut"); continue
+        old = (p["start"], p["end"])
+        p["start"], p["end"] = round(s, 2), round(e, 2); p["trimmed"] = True
+        if p.get("flash") is not None and not (p["start"] + 3 <= p["flash"] <= p["end"] - 1.0):
+            p["flash"] = None
+        if cfg.get("auto_flash", True) and p.get("flash") is None and audio_prof:
+            fl = _auto_flash_from_audio(p, audio_prof)
+            if fl is not None and (p["start"] + 3 <= fl <= p["end"] - 1.0):
+                p["flash"] = fl
+                p["flash_source"] = "auto_audio_peak"
+        if p.get("base") is not None:  # section already downloaded (pad covers +-20 s): re-aim the cut
+            b0 = p["base"]
+            p["segs"] = ([[max(0.0, round(p["flash"] - b0, 2)), max(0.0, round(p["flash"] - b0 + 1.0, 2))]] if p.get("flash") is not None else []) + \
+                        [[max(0.0, round(p["start"] - b0, 2)), max(0.0, round(p["end"] - b0, 2))]]
+        if old != (p["start"], p["end"]):
+            invalidate_render(p)
+        if g.get("story"):
+            p["story"] = str(g["story"])[:300]
+        ctx.log(f"  trim {p.get('n')} {old[0]:.1f}-{old[1]:.1f} -> {p['start']:.1f}-{p['end']:.1f} ({p['end'] - p['start']:.1f}s)")
+        ctx.save()
+
+
+VISUAL_SCORE_SCHEMA = {"type": "object", "properties": {"visual_score": {"type": "integer"}, "note": {"type": "string"}},
+                       "required": ["visual_score", "note"]}
+
+
+def _load_fetch_json(path):
+    if not path or not os.path.exists(path):
+        return None
+    try:
+        with open(path) as fp:
+            return json.load(fp)
+    except Exception:
+        return None
+
+
+def filter_candidates_by_score(allc, min_score=8, min_keep=2):
+    """Keep high-scoring candidates (>= min_score), relaxing once if too few remain."""
+    strong = [c for c in allc if c.get("score", 0) >= min_score]
+    if len(strong) >= min_keep:
+        return strong
+    relaxed = [c for c in allc if c.get("score", 0) >= min_score - 1]
+    return relaxed if relaxed else allc
+
+
+def visual_prescore_candidates(ctx, allc, max_check=12):
+    """Grab 3 quick frames per top candidate from the stream URL and ask the vision model to score visual entertainment."""
+    vurl = None
+    for cl in clients(ctx.cfg):
+        urls = direct_urls(ctx, cl)
+        if urls:
+            vurl = urls[0]
+            break
+    if not vurl:
+        return allc
+    pre_dir = f"{ctx.wdir}/prescore"
+    os.makedirs(pre_dir, exist_ok=True)
+    ranked = sorted(range(len(allc)), key=lambda i: -allc[i]["score"])[:max_check]
+    for rank_i, idx in enumerate(ranked):
+        cd = allc[idx]
+        s0, e0 = float(cd["start"]), float(cd["end"])
+        ts_list = [min(e0 - 0.5, s0 + 2.0), (s0 + e0) / 2.0, max(s0 + 0.5, e0 - 3.0)]
+        fr_paths = []
+        try:
+            for j, t_pt in enumerate(ts_list):
+                fp = f"{pre_dir}/c{idx}_{j}.jpg"
+                if not os.path.exists(fp):
+                    subprocess.run(
+                        ["ffmpeg", "-v", "error", "-y", "-ss", f"{max(0.0, t_pt):.2f}", "-i", vurl,
+                         "-frames:v", "1", "-vf", "scale=360:-2", "-q:v", "4", fp],
+                        check=True, timeout=45,
+                    )
+                fr_paths.append(fp)
+            sheet = f"{pre_dir}/c{idx}_sheet.jpg"
+            subprocess.run(
+                ["ffmpeg", "-v", "error", "-y", "-i", fr_paths[0], "-i", fr_paths[1], "-i", fr_paths[2],
+                 "-filter_complex", "hstack=3", "-q:v", "4", sheet],
+                check=True, timeout=30,
+            )
+            prompt = (
+                f"These 3 frames (start, middle, end) are from a candidate short clip ({cd['why']}).\n"
+                "Rate 1-10 how visually entertaining/chaotic/clear this clip looks on mobile (10 = big expressive face reaction, "
+                "wild action, or clear visual payoff; 1-3 = static talking head staring at screen, dark/empty frame, menu, or boring driving).\n"
+                'Reply with ONLY JSON: {"visual_score": 7, "note": "short 5-10 word description"}'
+            )
+            res = ctx.llm.chat_json(
+                "visual_score", "You rate short-form video frames for visual retention. Answer only with JSON.",
+                [{"type": "text", "text": prompt}, llmmod.image_part(sheet)],
+                lambda o: {"visual_score": max(1, min(10, int(o["visual_score"]))), "note": str(o.get("note") or "")[:120]},
+                schema=VISUAL_SCORE_SCHEMA, max_tokens=400,
+            )
+            cd["visual_score"] = res["visual_score"]
+            cd["visual_note"] = res["note"]
+        except Exception as ex:
+            ctx.log(f"  prescore {hms(s0)} skipped: {ex}")
+            break
+    scored = [c for c in allc if c.get("visual_score") is not None]
+    if scored:
+        kept = [c for c in allc if c.get("visual_score") is None or c["visual_score"] > 3]
+        if len(kept) >= ctx.cfg.get("min_clips", 2):
+            allc = kept
+        allc.sort(key=lambda c: -(c["score"] * 0.6 + (c.get("visual_score") or c["score"]) * 0.4))
+    return allc
+
+
+def st_pick(ctx):
+    cfg = ctx.cfg; v = ctx.run["vod"]; f = ctx.run["fetch"]
+    lines = transcript_lines(f["json3"])
+    if len(lines) < 50:
+        raise RuntimeError("NO_TRANSCRIPT: transcript is nearly empty")
+    tcs = timestamp_comments(f["info"], v.get("duration"))
+    audio_prof = _load_fetch_json(f.get("audio_energy"))
+    chat_data = _load_fetch_json(f.get("chat_bins"))
+    chapters = f.get("chapters") or []
+    ctx.log(f"  {len(lines)} transcript lines, {len(tcs)} timestamped comments"
+            + (f", audio spikes={len((audio_prof or {}).get('spikes') or [])}" if audio_prof else "")
+            + (f", chat msgs={(chat_data or {}).get('total_msgs', 0)}" if chat_data else ""))
+
+    ann_lines = signals.annotate_transcript_lines(lines, audio_prof=audio_prof, chat_data=chat_data)
+    span_s = cfg["llm"].get("chunk_minutes", 50) * 60
+    vdur = v.get("duration") or (lines[-1][0] + 6.0)
+    chunks = None
+    if cfg.get("hotspot_mode", True) and vdur > span_s:
+        chunks = signals.build_hotspot_windows(
+            ann_lines, tcs, audio_prof=audio_prof, chat_data=chat_data, chapters=chapters,
+            vod_dur=vdur, max_windows=cfg.get("max_chunks", 14),
+            max_prompt_tokens=cfg["llm"].get("max_prompt_tokens", 20000),
+        )
+        if chunks:
+            ctx.log(f"  hotspot mode: scanning {len(chunks)} high-signal windows instead of full VOD")
+    if not chunks:
+        chunks = make_chunks(ctx, ann_lines, tcs)
+
+    if ctx.args.force:
+        ctx.run.pop("candidates_partial", None)
+    cands = ctx.run.get("candidates_partial", {})
+    for k, ch in enumerate(chunks):
+        key = str(int(ch["start"]))
+        if key in cands:
+            continue
+        prompt = chunk_prompt(ctx, ch)
+        ctx.log(f"  chunk {k + 1}/{len(chunks)} {hms(ch['start'])}-{hms(ch['end'])} ~{llmmod.est_tokens(prompt)} tokens")
+        try:
+            got = ctx.llm.chat_json("pick_chunk", sys_prompt(ctx), prompt, validate_chunk(ch), schema=CHUNK_SCHEMA,
+                                    mock_fn=mock_chunk(ch, lines, tcs, cfg["clip_target_s"]))
+        except llmmod.LLMError as e:
+            ctx.issue(f"chunk {hms(ch['start'])} skipped: {e}"); got = []
+        cands[key] = got
+        ctx.run["candidates_partial"] = cands; ctx.save()
+    allc = []
+    for key in sorted(cands, key=float):
+        for c in cands[key]:
+            mf = music_frac(lines, c["start"], c["end"])
+            if c["has_music_risk"] or not c["on_topic"] or mf > 0.25:
+                ctx.log(f"  drop {hms(c['start'])}: music_risk={c['has_music_risk']} on_topic={c['on_topic']} music_captions={mf:.0%}")
+                continue
+            allc.append(c)
+    allc.sort(key=lambda c: -c["score"])
+    min_score = int(cfg.get("min_candidate_score", 8))
+    allc = filter_candidates_by_score(allc, min_score=min_score, min_keep=cfg.get("min_clips", 2))
+    allc = allc[:40]  # keep the final prompt small
+    if cfg.get("visual_prescore", True) and not ctx.args.mock_llm and len(allc) > 1:
+        try:
+            allc = visual_prescore_candidates(ctx, allc, max_check=min(len(allc), max(ctx.n_clips * 2, 8), 12))
+        except Exception as ex:
+            ctx.log(f"  visual prescore skipped: {ex}")
+    allc.sort(key=lambda c: c["start"])
+    ctx.log(f"  {len(allc)} usable candidates")
+    if not allc:
+        raise RuntimeError("NO_MOMENTS: the model found no usable moments in this VOD")
+    j_eff = cfg["llm"].get("judgment_reasoning_effort")
+    picks = []; used_c = set()
+    for rnd in range(2):
+        need = ctx.n_clips - len(picks)
+        if need <= 0:
+            break
+        pool_idx = [i for i in range(len(allc)) if i not in used_c]
+        if not pool_idx:
+            break
+        pool = [allc[i] for i in pool_idx]
+        try:
+            got = ctx.llm.chat_json("pick_final", sys_prompt(ctx), final_prompt(ctx, pool, lines, min(need, len(pool)), [p["title"] for p in picks]),
+                                    validate_final(pool), schema=FINAL_SCHEMA, mock_fn=mock_final(pool, min(need, len(pool))),
+                                    reasoning_effort=j_eff)
+        except llmmod.LLMError as e:
+            ctx.issue(f"final ranking failed: {e}"); break
+        for g in got:
+            gi = pool_idx[g["cand"]]
+            if gi in used_c:
+                continue
+            s, e, fl = fit_duration(g["start"], g["end"], g["flash"], cfg, v.get("duration"))
+            lo_, hi_ = min(s, fl if fl is not None else s), e
+            if any(not (hi_ <= p["start"] or lo_ >= p["end"]) for p in picks):
+                ctx.log(f"  drop overlapping pick {hms(s)}"); continue
+            if music_frac(lines, s, e) > 0.25:
+                continue
+            title, note = clean_title(g["title"], [p["title"] for p in picks])
+            picks.append({"start": s, "end": e, "flash": fl, "title": title, "title_note": note,
+                          "hook": clean_hook(g["hook"], title), "desc": clean_desc(g["desc"]) or title + ".",
+                          "tags": clean_tags(g["tags"], cfg), "why": allc[gi]["why"]})
+            used_c.add(gi)
+            if len(picks) >= ctx.n_clips:
+                break
+    if not picks:
+        raise RuntimeError("NO_MOMENTS: final ranking produced no valid clips")
+    if len(picks) < ctx.n_clips:
+        ctx.issue(f"Only {len(picks)} strong moments found (wanted {ctx.n_clips}).")
+    picks.sort(key=lambda p: p["start"])
+    for i, p in enumerate(picks):
+        p["n"] = f"{i + 1:02d}"
+    ctx.run["picks"] = picks
+    if ctx.cfg.get("per_clip_trim", True):
+        trim_picks(ctx, picks, f["json3"], audio_prof=audio_prof)
+    if ctx.cfg.get("per_clip_titles", True):
+        title_picks(ctx, picks, lines)
+    for p in picks:
+        ctx.log(f"  {p['n']} {hms(p['start'])}-{hms(p['end'])} flash={p['flash']} '{p['title']}' / {p['hook']}")
+
+
+# ----------------------------------------------------------------------------- stage: download
+def direct_urls(ctx, client):
+    r = run_cmd(ytdlp_base(ctx.cfg, client) + ["-f", ctx.cfg["ytdlp"]["format"], "-g", ctx.run["vod"]["url"]], timeout=180, log=ctx.log)
+    urls = [u for u in r.stdout.strip().splitlines() if u.startswith("http")]
+    return urls if r.returncode == 0 and urls else None
+
+
+def grab_section(ctx, lo, dur, out):
+    """grab.sh approach (fast, exact): ffmpeg seeks directly on the stream URLs. Falls back to yt-dlp --download-sections."""
+    tried = ctx.run.setdefault("dl_urls", {})
+    for cl in clients(ctx.cfg):
+        urls = tried.get(cl) if tried.get(cl, {}) and time.time() - tried[cl].get("t", 0) < 3 * 3600 else None
+        urls = urls["u"] if urls else None
+        if not urls:
+            urls = direct_urls(ctx, cl)
+            if not urls:
+                continue
+            tried[cl] = {"u": urls, "t": time.time()}; ctx.save()
+        if len(urls) >= 2:
+            inp = ["-ss", str(lo), "-i", urls[0], "-ss", str(lo), "-i", urls[1]]; mp = ["-map", "0:v:0", "-map", "1:a:0"]
+        else:
+            inp = ["-ss", str(lo), "-i", urls[0]]; mp = ["-map", "0:v:0", "-map", "0:a:0"]
+        r = run_cmd(["ffmpeg", "-v", "error", "-y"] + inp + ["-t", str(dur)] + mp +
+                    ["-c:v", "libx264", "-crf", "15", "-preset", "veryfast", "-c:a", "pcm_s16le", "-ar", "48000", out], timeout=1800, log=ctx.log)
+        if r.returncode == 0 and section_ok(ctx, out, dur):
+            return f"direct:{cl}"
+        ctx.log(f"  direct grab via {cl} failed: {r.stderr.strip()[-300:]}")
+        tried.pop(cl, None)
+    for cl in clients(ctx.cfg):
+        tmp = out[:-4] + ".dl"
+        for g in glob.glob(tmp + "*"):
+            os.remove(g)
+        r = run_cmd(ytdlp_base(ctx.cfg, cl) + ["-f", ctx.cfg["ytdlp"]["format"], "--download-sections", f"*{lo}-{lo + dur}",
+                                               "--force-keyframes-at-cuts", "--merge-output-format", "mkv", "-o", tmp + ".%(ext)s",
+                                               ctx.run["vod"]["url"]], timeout=2400, log=ctx.log)
+        got = glob.glob(tmp + ".mkv") or glob.glob(tmp + ".*")
+        if r.returncode == 0 and got:
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", got[0], "-map", "0:v:0", "-map", "0:a:0", "-c:v", "libx264", "-crf", "15",
+                            "-preset", "veryfast", "-c:a", "pcm_s16le", "-ar", "48000", out])
+            for g in got:
+                os.remove(g)
+            if section_ok(ctx, out, dur):
+                return f"sections:{cl}"
+        ctx.log(f"  --download-sections via {cl} failed: {r.stderr.strip()[-300:]}")
+    return None
+
+
+def section_ok(ctx, fp, want):
+    if not os.path.exists(fp):
+        return False
+    vd, ad, ok = R.av_check(fp)
+    ctx.log(f"  section {os.path.basename(fp)} video={vd:.2f} audio={ad:.2f} want={want:.0f}")
+    return ok and vd >= min(want, 30) - 2
+
+
+def st_download(ctx):
+    pad = ctx.cfg.get("section_pad_s", 60); sec = f"{ctx.wdir}/sections"; os.makedirs(sec, exist_ok=True)
+    vdur = ctx.run["vod"].get("duration") or 10 ** 7
+    for p in ctx.run["picks"]:
+        if p.get("section") and os.path.exists(f"{sec}/{p['section']}"):
+            continue
+        first = min(p["start"], p["flash"]) if p["flash"] is not None else p["start"]
+        lo = max(0, int(first - pad)); hi = min(vdur, int(max(p["end"], (p["flash"] or 0) + 1) + pad + 1))
+        name = f"sec_{p['n']}_{lo}.mkv"; out = f"{sec}/{name}"
+        ctx.log(f"  {p['n']}: downloading {hms(lo)}-{hms(hi)}")
+        how = grab_section(ctx, lo, hi - lo, out)
+        if not how:
+            p["error"] = "download failed"; ctx.issue(f"clip {p['n']} '{p['title']}': download failed"); continue
+        p["section"] = name; p["base"] = lo; p["dl"] = how
+        segs = []
+        if p["flash"] is not None:
+            segs.append([round(p["flash"] - lo, 2), round(p["flash"] - lo + 1.0, 2)])
+        segs.append([round(p["start"] - lo, 2), round(p["end"] - lo, 2)])
+        p["segs"] = segs; ctx.save()
+    if not any(p.get("section") for p in ctx.run["picks"]):
+        raise RuntimeError("DOWNLOAD_FAILED: no section could be downloaded (YouTube block? update yt-dlp / set cookies_from_browser)")
+
+
+# ----------------------------------------------------------------------------- stage: layout
+def frame_at(src, t, out, w=None):
+    vf = ["-vf", f"scale={w}:-2"] if w else []
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{max(0, t):.2f}", "-i", src, "-frames:v", "1"] + vf + ["-q:v", "3", out], check=True)
+    return out
+
+
+def yunet_faces(ctx, img):
+    try:
+        import cv2
+    except ImportError:
+        return []
+    im = cv2.imread(img)
+    if im is None or not os.path.exists(ctx.yunet):
+        return []
+    h, w = im.shape[:2]
+    det = cv2.FaceDetectorYN.create(ctx.yunet, "", (w, h), 0.6)
+    _, faces = det.detect(im)
+    return [[int(f[0]), int(f[1]), int(f[2]), int(f[3]), round(float(f[-1]), 2)] for f in (faces if faces is not None else [])]
+
+
+def load_layouts(ctx):
+    if not os.path.exists(ctx.layouts_path):
+        return {}
+    with open(ctx.layouts_path) as f:
+        return json.load(f)
+
+
+def scaled_default(ctx, W, H):
+    d = load_layouts(ctx).get(ctx.run.get("creator", ""))
+    if not d or not d.get("cam"):
+        return None
+    k = W / d.get("src_w", 1920); kh = H / d.get("src_h", 1080)
+    return {"layout": d.get("layout", "split"), "cam": [int(d["cam"][0] * k), int(d["cam"][1] * kh), int(d["cam"][2] * k), int(d["cam"][3] * kh)],
+            "game_center_x": int(d["game_center_x"] * k) if d.get("game_center_x") else None, "source": "creator default"}
+
+
+def heuristic_layout(faces, W, H):
+    if not faces:
+        return {"layout": "face", "cam": None, "game_center_x": None, "source": "heuristic(no face)"}
+    f = max(faces, key=lambda f: f[2] * f[3])
+    if f[2] > 0.12 * W:
+        return {"layout": "face", "cam": None, "game_center_x": None, "source": "heuristic(big face)"}
+    fx, fy = f[0] + f[2] / 2, f[1] + f[3] / 2
+    cw = min(W * 0.3, f[2] * 4.5); ch = cw * 9 / 16
+    cx = max(0, min(W - cw, fx - cw / 2)); cy = max(0, min(H - ch, fy - ch / 2))
+    return {"layout": "split", "cam": [int(cx), int(cy), int(cw), int(ch)], "game_center_x": None, "source": "heuristic(face box)"}
+
+
+LAYOUT_SCHEMA = {"type": "object", "properties": {"layout": {"type": "string", "enum": ["split", "face"]},
+                 "cam": {"type": ["array", "null"], "items": {"type": "integer"}}, "game_center_x": {"type": ["integer", "null"]},
+                 "notes": {"type": "string"}}, "required": ["layout", "cam", "game_center_x", "notes"]}
+
+
+def validate_layout(W, H, sw, faces_src, real_face=True):
+    k = W / sw
+
+    def v(obj):
+        lay = obj.get("layout")
+        if lay not in ("split", "face"):
+            raise ValueError('layout must be "split" or "face"')
+        gcx = obj.get("game_center_x")
+        gcx = int(float(gcx) * k) if isinstance(gcx, (int, float)) and 0 < float(gcx) * k < W else None
+        if lay == "face":
+            return {"layout": "face", "cam": None, "game_center_x": gcx, "source": "model"}
+        cam = obj.get("cam")
+        if not (isinstance(cam, list) and len(cam) == 4):
+            raise ValueError("split layout needs cam [x,y,w,h]")
+        x, y, w, h = [float(c) * k for c in cam]
+        if w <= 0 or h <= 0 or x < -4 or y < -4 or x + w > W + 8 or y + h > H + 8:
+            raise ValueError(f"cam box {cam} is outside the {sw}px-wide image")
+        area = w * h / (W * H); asp = w / h
+        if not (0.01 <= area <= 0.45):
+            raise ValueError(f"cam box covers {area:.0%} of the frame; a facecam is usually 2-40%")
+        if not (0.75 <= asp <= 2.6):
+            raise ValueError(f"cam box aspect {asp:.2f} is implausible for a webcam")
+        if faces_src and real_face:
+            inside = any(x - 10 <= f[0] + f[2] / 2 <= x + w + 10 and y - 10 <= f[1] + f[3] / 2 <= y + h + 10 for f in faces_src)
+            if not inside:
+                raise ValueError("no detected face falls inside that cam box; re-check where the webcam overlay is")
+        x = max(0, x); y = max(0, y); w = min(w, W - x); h = min(h, H - y)
+        return {"layout": "split", "cam": [int(x), int(y), int(w), int(h)], "game_center_x": gcx, "source": "model"}
+    return v
+
+
+def st_layout(ctx):
+    sec = f"{ctx.wdir}/sections"; fr = f"{ctx.wdir}/frames"; os.makedirs(fr, exist_ok=True)
+    accepted = []
+    mode = layout_mode(ctx)
+    ctx.log(f"  layout mode: {mode}")
+    for p in ctx.run["picks"]:
+        if not p.get("section"):
+            continue
+        if p.get("layout") and not ctx.args.force:
+            if p["layout"].get("cam"):
+                accepted.append(p["layout"])
+            continue
+        src = f"{sec}/{p['section']}"; W, H = R.probe_wh(src)
+        invalidate_render(p)  # recomputing the layout (layout --force): the old render is stale
+        if mode != "auto":  # forced for every clip: no model call needed
+            lay = {"layout": mode, "cam": None, "game_center_x": None, "source": f"--layout {mode}", "src_w": W, "src_h": H}
+            p["layout"] = lay; ctx.log(f"  {p['n']}: layout={mode} (forced)"); ctx.save()
+            continue
+        cc = creator_cfg(ctx)
+        if cc.get("facecam") == "avatar" and cc.get("avatar_box"):
+            # avatar streamers sit in a fixed spot; a face detector / webcam check can't find a cartoon peanut
+            bw, bh = cc.get("avatar_src", [1920, 1080]); k, kh = W / bw, H / bh
+            b = cc["avatar_box"]
+            lay = {"layout": "avatar", "cam": [int(b[0] * k), int(b[1] * kh), int(b[2] * k), int(b[3] * kh)],
+                   "game_center_x": None, "source": "creator avatar_box", "src_w": W, "src_h": H}
+            p["layout"] = lay; ctx.log(f"  {p['n']}: avatar cam={lay['cam']} via creator avatar_box"); ctx.save()
+            continue
+        s0, e0 = p["segs"][-1]
+        t_mid = (s0 + e0) / 2
+        full = frame_at(src, t_mid, f"{fr}/{p['n']}_full.jpg")
+        faces = yunet_faces(ctx, full)
+        for extra in (s0 + 2, e0 - 3):  # more detections = better sanity check
+            faces += yunet_faces(ctx, frame_at(src, extra, f"{fr}/{p['n']}_{int(extra)}.jpg"))
+        sw = 1280
+        small = frame_at(src, t_mid, f"{fr}/{p['n']}_llm.jpg", w=sw); sh = int(round(sw * H / W / 2) * 2)
+        faces_small = [[int(f[0] * sw / W), int(f[1] * sw / W), int(f[2] * sw / W), int(f[3] * sw / W)] for f in faces]
+        prompt = (f"This is a {sw}x{sh} frame from a livestream of a video game. Decide the vertical-video layout.\n"
+                  f"- If the streamer's webcam is a small overlay box on top of gameplay, answer layout \"split\" and give the webcam "
+                  f"overlay rectangle as cam [x, y, width, height] in pixels of THIS image (include the whole webcam box, not just the face).\n"
+                  f"- If the frame is mostly the streamer's camera (no gameplay, or the cam is full-screen), answer layout \"face\" and cam null.\n"
+                  f"- game_center_x: x pixel of the most important gameplay action (for cropping), or null for the centre. The gameplay crop is "
+                  f"a tall slice about 45% of the width, so choose a centre whose slice avoids chat boxes, alerts, donation pop-ups and the webcam.\n"
+                  f"A face detector found faces at [x,y,w,h]: {faces_small or 'none'} (may include faces in the game).\n"
+                  'Reply with ONLY JSON: {"layout":"split","cam":[x,y,w,h],"game_center_x":640,"notes":"short"}')
+        fallback = scaled_default(ctx, W, H) or heuristic_layout(faces, W, H)
+
+        def mock_fn(fb=fallback):
+            if fb.get("cam"):
+                return {"layout": "split", "cam": [int(c * sw / W) for c in fb["cam"]], "game_center_x": None, "notes": "mock"}
+            return {"layout": "face", "cam": None, "game_center_x": None, "notes": "mock"}
+        try:
+            lay = ctx.llm.chat_json("layout", "You analyse livestream video frames. Answer only with JSON.",
+                                    [{"type": "text", "text": prompt}, llmmod.image_part(small)],
+                                    validate_layout(W, H, sw, faces, creator_cfg(ctx).get("facecam", "real") == "real"), schema=LAYOUT_SCHEMA, mock_fn=mock_fn, max_tokens=2500)
+        except llmmod.LLMError as e:
+            ctx.log(f"  {p['n']}: layout model failed ({e}); using {fallback['source']}")
+            lay = fallback
+        lay = auto_layout(ctx, lay, faces, W)
+        lay["src_w"], lay["src_h"] = W, H
+        p["layout"] = lay
+        ctx.log(f"  {p['n']}: layout={lay['layout']} cam={lay.get('cam')} via {lay['source']} (faces found: {len(faces)})")
+        if lay.get("cam"):
+            accepted.append(lay)
+        ctx.save()
+    # remember this creator's usual facecam as tomorrow's fallback
+    model_cams = [l for l in accepted if l.get("source") == "model" and l.get("cam")]
+    if model_cams and not ctx.args.mock_llm and ctx.run.get("creator") and ctx.run["creator"] != "other":
+        import statistics
+        cam = [int(statistics.median(l["cam"][i] for l in model_cams)) for i in range(4)]
+        L = load_layouts(ctx)
+        L[ctx.run["creator"]] = {"layout": "split", "cam": cam, "src_w": model_cams[0]["src_w"], "src_h": model_cams[0]["src_h"],
+                                 "updated": ctx.run_id}
+        with open(ctx.layouts_path, "w") as f:
+            json.dump(L, f, indent=1)
+
+
+def creator_cfg(ctx):
+    return next((c for c in ctx.cfg["creators"] if c["key"] == ctx.run.get("creator")), {})
+
+
+# ----------------------------------------------------------------------------- stage: render
+def clip_spec(p, layout_override=None):
+    lay = layout_override or p.get("layout") or {"layout": "face"}
+    c = {"n": p["n"], "title": p["title"], "hook": p["hook"], "src": p["section"], "segs": p["segs"], "layout": lay["layout"]}
+    if lay["layout"] in ("split", "avatar"):
+        c["cam"] = lay["cam"]; c["game_center_x"] = lay.get("game_center_x")
+    return c
+
+
+def fonts(ctx):
+    return R.find_fonts_dir(ctx.cfg.get("fonts_dir", "auto"), ctx.cfg.get("font_name", "Anton"))
+
+
+def st_render(ctx):
+    fd = fonts(ctx)
+    for p in ctx.run["picks"]:
+        if not p.get("section") or (p.get("render") and os.path.exists(p["render"]["out"]) and not ctx.args.force):
+            continue
+        ctx.log(f"  render {p['n']} {p['title']}")
+        try:
+            p["render"] = R.render_clip(clip_spec(p), f"{ctx.wdir}/sections", f"{ctx.wdir}/clips", f"{ctx.wdir}/out", ctx.cfg, fd,
+                                        ctx.yunet, log=ctx.log, force=ctx.args.force)
+            p.pop("error", None)
+        except Exception as e:
+            p["error"] = str(e)[:500]; ctx.issue(f"clip {p['n']} render failed: {str(e)[:200]}")
+        ctx.save()
+
+
+# ----------------------------------------------------------------------------- stage: qa
+def probe_spec(fp, cfg):
+    r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name,profile,width,height,pix_fmt,sample_rate:format=duration",
+                        "-of", "json", fp], capture_output=True, text=True)
+    j = json.loads(r.stdout or "{}"); errs = []
+    v = next((s for s in j.get("streams", []) if s.get("codec_type") == "video"), {})
+    a = next((s for s in j.get("streams", []) if s.get("codec_type") == "audio"), {})
+    if (v.get("width"), v.get("height")) != (1080, 1920): errs.append(f"size {v.get('width')}x{v.get('height')}")
+    if v.get("codec_name") != "h264" or "High" not in (v.get("profile") or ""): errs.append(f"video {v.get('codec_name')} {v.get('profile')}")
+    if v.get("pix_fmt") != "yuv420p": errs.append(f"pix_fmt {v.get('pix_fmt')}")
+    if a.get("codec_name") != "aac" or a.get("sample_rate") != "48000": errs.append(f"audio {a.get('codec_name')} {a.get('sample_rate')}")
+    d = float(j.get("format", {}).get("duration") or 0)
+    if not (cfg["clip_min_s"] - 1.5 <= d <= cfg["clip_max_s"] + 1.5): errs.append(f"duration {d:.1f}s")
+    with open(fp, "rb") as f:
+        head = f.read(1 << 16)
+    mo, md = head.find(b"moov"), head.find(b"mdat")
+    if mo < 0 or (0 <= md < mo): errs.append("not faststart")
+    vd, ad, ok = R.av_check(fp)
+    if not ok: errs.append(f"A/V length video={vd:.2f} audio={ad:.2f}")
+    return errs, d
+
+
+QA_SCHEMA = {"type": "object", "properties": {"pass": {"type": "boolean"}, "face_visible": {"type": "boolean"},
+             "hook_readable": {"type": "boolean"}, "nothing_covered": {"type": "boolean"}, "issues": {"type": "array", "items": {"type": "string"}}},
+             "required": ["pass", "face_visible", "hook_readable", "nothing_covered", "issues"]}
+
+
+def validate_qa(obj):
+    if not isinstance(obj.get("pass"), bool):
+        raise ValueError('"pass" must be true or false')
+    return {"pass": obj["pass"], "issues": [str(x)[:200] for x in (obj.get("issues") or [])][:5],
+            "face_visible": obj.get("face_visible", True), "hook_readable": obj.get("hook_readable", True)}
+
+
+def qa_one(ctx, p):
+    out = p["render"]["out"]; qd = f"{ctx.wdir}/qa"; os.makedirs(qd, exist_ok=True)
+    errs, d = probe_spec(out, ctx.cfg)
+    fr = [frame_at(out, t, f"{qd}/{p['n']}_{i}.jpg", w=360) for i, t in enumerate((0.0, 1.0, d / 2))]
+    sheet = f"{qd}/{p['n']}_sheet.jpg"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", fr[0], "-i", fr[1], "-i", fr[2], "-filter_complex", "hstack=3", "-q:v", "3", sheet], check=True)
+    vis = {"pass": True, "issues": []}
+    if ctx.cfg.get("qa", {}).get("use_vision", True):
+        prompt = (f"These are 3 frames (at 0s, 1s and the middle) of a vertical short clip, side by side. The top text should read: \"{p['hook']}\".\n"
+                  "Check: is a person's face or the key action clearly in frame (not cut off)? Is the top hook text fully readable? "
+                  "Do the captions or hook cover any face? Is any frame black, frozen or garbled?\n"
+                  'Reply with ONLY JSON: {"pass":true,"face_visible":true,"hook_readable":true,"nothing_covered":true,"issues":[]}')
+        lay_name = (p.get("layout") or {}).get("layout")
+        if lay_name == "blur":
+            prompt = (f"These are 3 frames (at 0s, 1s and the middle) of a vertical short clip, side by side. The full horizontal video is shown "
+                      f"in the middle of the frame over a blurred, darkened copy of itself. The text above the video should read: \"{p['hook']}\"; "
+                      "captions appear below it.\n"
+                      "Check: is the centred video complete (not cut off or distorted)? Is the hook text fully readable? Do the captions cover the "
+                      "main subject? Is any frame black, frozen or garbled? A person's face is NOT required (the video may show cars or scenery).\n"
+                      'Reply with ONLY JSON: {"pass":true,"face_visible":true,"hook_readable":true,"nothing_covered":true,"issues":[]}')
+        elif lay_name == "smart":
+            prompt = (f"These are 3 frames (at 0s, 1s and the middle) of a vertical short clip, side by side, cropped dynamically to follow the main action. "
+                      f"The top text should read: \"{p['hook']}\".\n"
+                      "Check: is the main subject or action clearly framed horizontally (not awkwardly cropped out)? Is the top hook text fully readable? "
+                      "Do captions cover the key action? Is any frame black, frozen or garbled? A person's face is NOT required (the video may show cars, games, or scenery).\n"
+                      'Reply with ONLY JSON: {"pass":true,"face_visible":true,"hook_readable":true,"nothing_covered":true,"issues":[]}')
+        mock_pass = not (ctx.args.mock_llm and p["n"] == "02" and not p.get("qa_retried"))  # mock: fail clip 02 once to test re-render
+        try:
+            vis = ctx.llm.chat_json("qa", "You are a meticulous video QA reviewer. Answer only with JSON.",
+                                    [{"type": "text", "text": prompt}, llmmod.image_part(sheet)], validate_qa, schema=QA_SCHEMA,
+                                    mock_fn=lambda: {"pass": mock_pass, "face_visible": mock_pass, "hook_readable": True,
+                                                     "nothing_covered": True, "issues": [] if mock_pass else ["mock: face cut off"]}, max_tokens=2000)
+        except llmmod.LLMError as e:
+            vis = {"pass": True, "issues": [f"vision QA unavailable: {str(e)[:120]}"]}
+    return errs, vis
+
+
+def st_qa(ctx):
+    try:
+        tlines = transcript_lines(ctx.run["fetch"]["json3"])
+    except Exception:
+        tlines = None
+    for p in ctx.run["picks"]:
+        if not p.get("render") or p.get("qa", {}).get("done") and not ctx.args.force:
+            continue
+        errs, vis = qa_one(ctx, p)
+        ctx.log(f"  qa {p['n']}: spec={'ok' if not errs else errs} vision={'pass' if vis['pass'] else vis['issues']}")
+        if (errs or not vis["pass"]) and ctx.cfg.get("qa", {}).get("rerender_on_fail", True) and not p.get("qa_retried"):
+            lay = p.get("layout") or {}
+            cur = lay.get("layout") or "face"
+            W, H = lay.get("src_w", 1920), lay.get("src_h", 1080)
+            if cur in ("split", "avatar"):
+                alt = {"layout": "face", "cam": None}
+            elif cur == "smart":
+                alt = {"layout": "blur", "cam": None}
+            elif cur in ("blur", "crop"):
+                alt = None
+            else:
+                alt = scaled_default(ctx, W, H)
+            if alt and not errs:
+                ctx.log(f"  {p['n']}: re-rendering with layout {alt['layout']}")
+                p["qa_first_issues"] = vis.get("issues", [])
+                p["qa_retried"] = True
+                try:
+                    p["render"] = R.render_clip(clip_spec(p, alt), f"{ctx.wdir}/sections", f"{ctx.wdir}/clips", f"{ctx.wdir}/out",
+                                                ctx.cfg, fonts(ctx), ctx.yunet, log=ctx.log, force=True)
+                    p["layout"] = {**alt, "src_w": W, "src_h": H, "source": "qa-fallback"}
+                    errs, vis = qa_one(ctx, p)
+                    ctx.issue(f"clip {p['n']} re-rendered with {alt['layout']} layout after QA flagged: {'; '.join(p.get('qa_first_issues', [])) or 'visual check'}")
+                    ctx.log(f"  qa {p['n']} (2nd): spec={'ok' if not errs else errs} vision={'pass' if vis['pass'] else vis['issues']}")
+                except Exception as e:
+                    errs = errs + [f"re-render failed: {e}"]
+        tflags = []
+        if tlines is not None and not ctx.args.mock_llm:
+            tflags = ungrounded_terms(ctx, p, tlines, [p["title"], p["hook"], p["desc"]])
+            if tflags:
+                ctx.issue(f"clip {p['n']} '{p['title']}' names terms not in the clip transcript or video title: {', '.join(tflags)}")
+        p["qa"] = {"done": True, "spec_errors": errs, "vision": vis, "title_flags": tflags}
+        if errs:
+            ctx.issue(f"clip {p['n']} '{p['title']}' spec problem: {', '.join(errs)}")
+        elif not vis["pass"]:
+            ctx.issue(f"clip {p['n']} '{p['title']}' QA flagged: {'; '.join(vis['issues']) or 'failed visual check'}")
+        ctx.save()
+
+
+# ----------------------------------------------------------------------------- stage: deliver
+def descriptions_text(picks):
+    blocks = []
+    for p in picks:
+        b = f"{p['title']}\n{p['desc']}\n{' '.join(p['tags'])}"
+        if p.get("title_note"):
+            b += f"\n(Add ? to the end of the title when posting: {p['title_note']})"
+        blocks.append(b)
+    return "\n\n".join(blocks) + "\n"
+
+
+def output_dir(ctx):
+    if ctx.run.get("delivered_to"):
+        return ctx.run["delivered_to"]
+    root = ctx.cfg["output_root"]; base = ctx.run["date"]
+    manual = bool(ctx.run.get("manual"))
+    if manual:
+        base = f"{base} - MANUAL"
+    m = re.fullmatch(r"\d{4}-\d{2}-\d{2}(?:-manual)?-(\d+)", ctx.run_id)
+    k = int(m.group(1)) if m else 1
+    while True:
+        d = os.path.join(root, base if k == 1 else (f"{base} {k}" if manual else f"{base}-{k}"))
+        if not os.path.exists(d) or not os.listdir(d):
+            return d
+        k += 1
+
+
+def notify(title, msg):
+    if sys.platform == "darwin":
+        subprocess.run([
+            "osascript",
+            "-e", "on run argv",
+            "-e", "display notification (item 1 of argv) with title (item 2 of argv)",
+            "-e", "end run",
+            "--", str(msg)[:200], str(title)[:100],
+        ], capture_output=True)
+
+
+def st_deliver(ctx):
+    good = [p for p in ctx.run["picks"] if p.get("render") and os.path.exists(p["render"]["out"]) and not p.get("qa", {}).get("spec_errors")]
+    if not good:
+        raise RuntimeError("NOTHING_TO_DELIVER: no clip rendered and passed spec checks")
+    od = output_dir(ctx); os.makedirs(od, exist_ok=True)
+    keep = {p["title"] for p in good}
+    for old in ctx.run.get("delivered") or []:  # a re-title/re-render renames files: remove the previous delivery's stale copies
+        if old not in keep:
+            for root, _, fs in os.walk(od):
+                if f"{old}.mp4" in fs:
+                    os.remove(os.path.join(root, f"{old}.mp4")); ctx.log(f"  removed stale delivered file: {old}.mp4")
+    good.sort(key=lambda p: int(p["n"]) if str(p["n"]).isdigit() else 0)
+    bs = int(ctx.cfg.get("deliver_batch_size", 5) or 0)
+    batches = [good[i:i + bs] for i in range(0, len(good), bs)] if bs > 0 else [good]
+    for bi, batch in enumerate(batches, 1):
+        bd = os.path.join(od, f"Batch {bi}") if bs > 0 else od
+        os.makedirs(bd, exist_ok=True)
+        for p in batch:
+            shutil.copy2(p["render"]["out"], os.path.join(bd, os.path.basename(p["render"]["out"])))
+        with open(os.path.join(bd, "Descriptions & Hashtags.txt"), "w") as f:
+            f.write(descriptions_text(batch))
+    ctx.run["batches"] = len(batches) if bs > 0 else 0
+    ctx.run["delivered_to"] = od; ctx.run["delivered"] = [p["title"] for p in good]
+    v = ctx.run["vod"]
+    if ctx.args.mock_llm:
+        ctx.log("  (mock run: not recording the VOD in used_videos.txt)")
+    elif v["id"] not in {r["id"] for r in read_used(ctx)}:
+        with open(ctx.used_path, "a") as f:
+            kind = ctx.run.get('creator', 'other')
+            if ctx.run.get("manual"):
+                kind = f"manual-{kind}"  # VOD counts as used, but the daily creator alternation ignores it
+            f.write(f"{v['id']} {kind} {ctx.run['date']}\n")
+    summ = [f"# Clips {ctx.run_id}", f"Folder: {od}", f"Source VOD: {v['url']} ({v.get('title')})", f"Clips: {len(good)}" + (f" in {ctx.run['batches']} batch folders of {bs}" if ctx.run.get("batches") else "")]
+    summ += [f"- {p['title']}" for p in good]
+    summ += [f"Issues: {'; '.join(ctx.run['issues']) or 'none'}", "Space the posts out across the day."]
+    with open(f"{ctx.root}/logs/{ctx.run_id}.summary.md", "w") as f:
+        f.write("\n".join(summ) + "\n")
+    ctx.log("\n".join(summ))
+    if ctx.cfg.get("notify", True):
+        notify("Clips ready", f"{len(good)} clips in {od}")
+
+
+# ----------------------------------------------------------------------------- check / example
+def cmd_check(ctx):
+    ok = True
+    bins = {}
+    for b in ("ffmpeg", "ffprobe", "yt-dlp"):
+        p = shutil.which(b); bins[b] = p; print(f"{b:8s}: {p or 'MISSING'}"); ok &= bool(p)
+    if bins.get("ffmpeg"):
+        f = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True, text=True).stdout
+        libass = bool(re.search(r"^\s*\S+\s+ass\s", f, re.M))
+        print(f"libass  : {'ok' if libass else 'MISSING (ffmpeg without libass)'}"); ok &= libass
+    else:
+        print("libass  : MISSING (ffmpeg not found)"); ok = False
+    try:
+        print(f"fonts   : {fonts(ctx)}")
+    except Exception as e:
+        print(f"fonts   : {e}"); ok = False
+    print(f"yunet   : {'ok' if os.path.exists(ctx.yunet) else 'MISSING ' + ctx.yunet}"); ok &= os.path.exists(ctx.yunet)
+    for mod in ("cv2", "numpy", "requests"):
+        try:
+            __import__(mod); print(f"{mod:8s}: ok")
+        except ImportError:
+            print(f"{mod:8s}: MISSING"); ok = False
+    wb = []
+    for mod in ("mlx_whisper", "faster_whisper"):
+        try:
+            __import__(mod); wb.append(mod)
+        except ImportError:
+            pass
+    print(f"whisper : {wb or 'MISSING'}"); ok &= bool(wb)
+    if not ctx.args.mock_llm:
+        good, msg, ids = llmmod.check_server(ctx.cfg["llm"]); print(f"llama-swap: {msg}"); ok &= good
+    print(f"output  : {ctx.cfg['output_root']}")
+    return ok
+
+
+def ensure_llm(ctx):
+    """Confirm llama-swap is up and the configured model is listed. Loading is on-demand."""
+    c = ctx.cfg["llm"]
+    if ctx.args.mock_llm or not c.get("ensure_server", c.get("lms_preload", True)):
+        return
+    good, msg, ids = llmmod.check_server(c)
+    if not good:
+        raise RuntimeError(msg)
+    running = llmmod.running_models(c)
+    others = [m for m in running if m != c["model"]]
+    if others and c.get("unload_others"):
+        for m in others:
+            llmmod.unload_model(c, m)
+            ctx.log(f"  unloaded llama-swap model {m}")
+    elif others:
+        ctx.log(f"  other model loaded ({', '.join(others)}); first request will swap to {c['model']}. "
+                "Don't load other big models during a run.")
+    elif c["model"] not in running:
+        ctx.log(f"  {c['model']} will load on the first request (may take tens of seconds)")
+
+
+def cmd_render_example(ctx, path):
+    with open(path) as f:
+        clips = json.load(f)
+    base = os.path.dirname(os.path.abspath(path))
+    sec = ctx.args.sections or os.path.join(base, "sections")
+    out = os.path.join(ctx.cfg["output_root"], "example-test")
+    fd = fonts(ctx); res = []
+    for c in clips:
+        if ctx.args.only and c["n"] not in ctx.args.only.split(","):
+            continue
+        r = R.render_clip(c, sec, f"{ctx.wdir}/example", out, ctx.cfg, fd, ctx.yunet, log=ctx.log, force=True)
+        errs, d = probe_spec(r["out"], ctx.cfg); r["spec_errors"] = errs; res.append(r)
+        ctx.log(f"  {c['n']} -> {r['out']} {d:.1f}s spec={'ok' if not errs else errs}")
+    return res
+
+
+# ----------------------------------------------------------------------------- main
+FUNCS = {"find_vod": st_find_vod, "fetch": st_fetch, "pick": st_pick, "download": st_download, "layout": st_layout,
+         "render": st_render, "qa": st_qa, "deliver": st_deliver}
+PREREQ = {"fetch": "vod", "pick": "fetch", "download": "picks", "layout": "picks", "render": "picks", "qa": "picks", "deliver": "picks"}
+
+
+def run_stage(ctx, name):
+    need = PREREQ.get(name)
+    if need and not ctx.run.get(need):
+        raise RuntimeError(f"stage {name} needs '{need}' from an earlier stage; run the earlier stage first")
+    if name in ("pick", "layout", "qa"):
+        ensure_llm(ctx)
+    if name not in ("find_vod", "fetch"):
+        ensure_topic(ctx)
+    ctx.log(f"== {name} ({ctx.run_id})")
+    t0 = time.time()
+    FUNCS[name](ctx)
+    ctx.run["stages"][name] = "done"; ctx.save()
+    ctx.log(f"== {name} done in {time.time() - t0:.0f}s")
+
+
+def reset_after(ctx, name):
+    """Invalidate a stage and everything after it (used when a VOD turns out unusable)."""
+    i = STAGES.index(name)
+    for s in STAGES[i:]:
+        ctx.run["stages"].pop(s, None)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("cmd", choices=["check", "all", "status", "render_example", "retitle", "retrim"] + STAGES)
+    ap.add_argument("file", nargs="?")
+    ap.add_argument("--config", default=os.path.join(ROOT, "config.json"))
+    ap.add_argument("--run"); ap.add_argument("--new", action="store_true")
+    ap.add_argument("--mock-llm", action="store_true"); ap.add_argument("--clips", type=int, help="fixed clip count for this run (overrides per-hour)")
+    ap.add_argument("--clips-per-hour", type=int, nargs="?", const=2, default=None,
+                    help="per-hour mode: clips = floor(VOD hours) * N (default N=2)")
+    ap.add_argument("--vod"); ap.add_argument("--creator"); ap.add_argument("--force", action="store_true")
+    ap.add_argument("--sections", help="render_example: folder with the section .mkv files"); ap.add_argument("--only")
+    ap.add_argument("--manual", action="store_true",
+                    help="on-demand run outside the schedule: saves to '<date> - MANUAL', own run id, doesn't change daily creator alternation")
+    ap.add_argument("--streamer", nargs="+", help="any streamer: configured key/name, @handle, channel URL, or name")
+    ap.add_argument("--topic", nargs="+", help="optional subject (a name, a topic_presets key, or 'any'). If omitted, the topic and hashtags are inferred from the video after fetch")
+    ap.add_argument("--keywords", nargs="+", help="comma-separated title keywords for --topic (default: the topic name)")
+    ap.add_argument("--any-length", action="store_true",
+                    help="ignore the minimum VOD length (min_vod_s, 1 hour) when searching, so regular videos under an hour count")
+    ap.add_argument("--min-minutes", type=float, help="custom minimum VOD length in minutes for this run (0 = any)")
+    ap.add_argument("--max-age-days", type=int, default=None, help="skip VODs uploaded more than N days ago")
+    ap.add_argument("--layout", choices=list(LAYOUT_MODES),
+                    help="vertical layout: auto (default; cam overlay -> split/avatar, stream with a face cam -> face, otherwise smart), "
+                         "smart (motion+face tracking crop), face (face-tracking crop), blur (full video centred on a blurred copy), crop (plain centre crop). Config key: layout")
+    ap.add_argument("--output-root", help="override config output_root (testing)")
+    a = ap.parse_args()
+    for k in ("streamer", "topic", "keywords"):  # allow unquoted multi-word values: --topic gta 6
+        if isinstance(getattr(a, k), list):
+            setattr(a, k, " ".join(getattr(a, k)))
+    cfg = load_cfg(a.config)
+    if a.output_root:
+        cfg["output_root"] = X(a.output_root)
+    if (a.streamer or a.topic or a.keywords or a.any_length or a.min_minutes is not None) and not a.run:
+        a.manual = True  # a custom streamer/topic is always an on-demand run
+    ctx = Ctx(cfg, a)
+    if a.cmd not in ("check", "status") and (
+            a.streamer or a.topic or a.keywords or a.layout or a.any_length or a.min_minutes is not None or a.max_age_days is not None or ctx.run.get("overrides")):
+        apply_overrides(ctx)
+    result = {"run_id": ctx.run_id, "ok": False}
+    code = 1
+    try:
+        if a.cmd == "check":
+            result["ok"] = cmd_check(ctx); code = 0 if result["ok"] else 1
+        elif a.cmd == "retrim":
+            # re-trim cuts to complete beats, then retitle; afterwards re-run layout/render/qa/deliver (or `all`)
+            if not ctx.run.get("picks") or not ctx.run.get("fetch"):
+                raise RuntimeError(f"run {ctx.run_id} has no picks/fetch to retrim")
+            ensure_llm(ctx); ensure_topic(ctx)
+            only = set(x.strip().zfill(2) for x in a.only.split(",")) if a.only else None
+            ap_prof = _load_fetch_json((ctx.run.get("fetch") or {}).get("audio_energy"))
+            trim_picks(ctx, ctx.run["picks"], ctx.run["fetch"]["json3"], only, audio_prof=ap_prof)
+            title_picks(ctx, ctx.run["picks"], transcript_lines(ctx.run["fetch"]["json3"]), only)
+            reset_after(ctx, "layout")
+            ctx.save(); result["ok"] = True; code = 0
+        elif a.cmd == "retitle":
+            # redo titles/hooks/descriptions one clip at a time (--only 01,05 limits it); then re-run render/qa/deliver (or `all`)
+            if not ctx.run.get("picks") or not ctx.run.get("fetch"):
+                raise RuntimeError(f"run {ctx.run_id} has no picks/fetch to retitle")
+            ensure_llm(ctx); ensure_topic(ctx)
+            only = set(x.strip().zfill(2) for x in a.only.split(",")) if a.only else None
+            title_picks(ctx, ctx.run["picks"], transcript_lines(ctx.run["fetch"]["json3"]), only)
+            reset_after(ctx, "render")
+            ctx.save(); result["ok"] = True; code = 0
+        elif a.cmd == "status":
+            print(json.dumps(ctx.run, indent=1)[:20000]); result["ok"] = True; code = 0
+        elif a.cmd == "render_example":
+            if not a.file:
+                raise RuntimeError("render_example requires a clips JSON file path")
+            res = cmd_render_example(ctx, a.file); result["ok"] = all(not r["spec_errors"] for r in res)
+            result["outputs"] = [r["out"] for r in res]; code = 0 if result["ok"] else 1
+        elif a.cmd == "all":
+            vod_tries = 0
+            while True:
+                try:
+                    for s in STAGES:
+                        if ctx.run["stages"].get(s) == "done" and not a.force:
+                            continue
+                        run_stage(ctx, s)
+                    break
+                except RuntimeError as e:
+                    msg = str(e)
+                    if (msg.startswith("NO_TRANSCRIPT") or msg.startswith("NO_MOMENTS")) and not a.vod and vod_tries < 2:
+                        vod_tries += 1
+                        ctx.issue(f"VOD {ctx.run['vod']['id']} unusable ({msg.split(':')[0]}); trying another")
+                        ctx.run.setdefault("rejected", []).append(ctx.run["vod"]["id"])
+                        for k in ("vod", "fetch", "picks", "candidates_partial"):
+                            ctx.run.pop(k, None)
+                        reset_after(ctx, "find_vod"); ctx.save(); continue
+                    raise
+            result["ok"] = True
+        else:
+            if a.force:
+                reset_after(ctx, a.cmd)  # redoing a stage invalidates the later ones
+            run_stage(ctx, a.cmd); result["ok"] = True
+        if a.cmd in STAGES + ["all"]:
+            picks = ctx.run.get("picks") or []
+            result.update({"vod": (ctx.run.get("vod") or {}).get("url"), "creator": ctx.run.get("creator"),
+                           "clips_planned": len(picks), "clips_rendered": sum(1 for p in picks if p.get("render")),
+                           "delivered_to": ctx.run.get("delivered_to"), "issues": ctx.run["issues"],
+                           "stages_done": [s for s in STAGES if ctx.run["stages"].get(s) == "done"]})
+            n_ok = len(ctx.run.get("delivered") or [])
+            code = 0 if (a.cmd != "all" or n_ok >= ctx.n_clips) else 2
+            if a.cmd != "all":
+                code = 0
+    except Exception as e:
+        ctx.log("FAILED:", e)
+        if ctx.logf:
+            ctx.logf.write(traceback.format_exc()); ctx.logf.flush()
+        result["error"] = str(e)[:500]; result["issues"] = ctx.run.get("issues", [])
+        result["stages_done"] = [s for s in STAGES if ctx.run["stages"].get(s) == "done"]
+        code = 1
+        if a.cmd == "all" and ctx.cfg.get("notify", True):
+            notify("Clips run FAILED", str(e)[:150])
+    print("RESULT " + json.dumps(result), flush=True)
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    main()

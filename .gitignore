@@ -1,0 +1,17 @@
+# runtime data and heavy/regenerable folders
+work/
+logs/
+state/
+venv/
+.venv/
+models/
+examples/sections/*.mkv
+# manual backups and temp files
+*.bak*
+*.tmp
+*.before-test.*
+.env
+# macOS / Python noise
+.DS_Store
+__pycache__/
+*.pyc
