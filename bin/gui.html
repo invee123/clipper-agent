@@ -4,150 +4,303 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Clipper Agent</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <script>
+    (() => {
+      try {
+        const saved = localStorage.getItem("clipper_theme");
+        document.documentElement.dataset.theme = saved === "dark" ? "dark" : "light";
+      } catch {
+        document.documentElement.dataset.theme = "light";
+      }
+    })();
+  </script>
   <style>
     :root {
-      --bg: #0f1117;
-      --card: #161a23;
-      --card-elev: #1c212d;
-      --border: #252b3b;
-      --border-strong: #343d52;
-      --text: #e6eaf2;
-      --muted: #8b95a7;
-      --accent: #4f8cff;
-      --accent-soft: rgba(79, 140, 255, 0.14);
-      --success: #22c55e;
-      --success-soft: rgba(34, 197, 94, 0.14);
+      --background: #f6f6f7;
+      --surface: #ffffff;
+      --surface-muted: #f3f4f6;
+      --surface-subtle: #fafafa;
+      --surface-hover: #f3f4f6;
+      --console-bg: #f8f9fa;
+      --console-fg: #27272a;
+      --foreground: #18181b;
+      --text-secondary: #6b7280;
+      --text-muted: #9ca3af;
+      --border: #e5e7eb;
+      --border-subtle: #eff0f2;
+      --border-strong: #d1d5db;
+      --primary-bg: #18181b;
+      --primary-hover: #27272a;
+      --primary-fg: #ffffff;
+      --accent: #2563eb;
+      --accent-soft: #eff6ff;
+      --accent-border: #bfdbfe;
+      --accent-text: #1d4ed8;
+      --success: #10b981;
+      --success-soft: #ecfdf5;
+      --success-border: #a7f3d0;
+      --success-text: #047857;
       --warning: #f59e0b;
-      --warning-soft: rgba(245, 158, 11, 0.14);
+      --warning-soft: #fffbeb;
+      --warning-border: #fde68a;
+      --warning-text: #b45309;
       --danger: #ef4444;
-      --danger-soft: rgba(239, 68, 68, 0.14);
-      --mono: "SF Mono", SFMono-Regular, ui-monospace, Menlo, Monaco, Consolas, monospace;
-      --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      --danger-soft: #fef2f2;
+      --danger-border: #fecaca;
+      --danger-text: #b91c1c;
+      --shadow-floating: 0 1px 2px rgba(24, 24, 27, 0.04);
+      --radius-sm: 6px;
+      --radius-md: 8px;
+      --radius-lg: 10px;
+      --radius-pill: 9999px;
+      --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      --font-mono: "JetBrains Mono", "SF Mono", SFMono-Regular, ui-monospace, Menlo, Monaco, Consolas, monospace;
+      color-scheme: light;
+    }
+
+    [data-theme="dark"] {
+      --background: #0a0a0b;
+      --surface: #111113;
+      --surface-muted: #18181b;
+      --surface-subtle: #0e0e10;
+      --surface-hover: #1f1f24;
+      --console-bg: #0a0a0b;
+      --console-fg: #d4d4d8;
+      --foreground: #f4f4f5;
+      --text-secondary: #a1a1aa;
+      --text-muted: #71717a;
+      --border: #232327;
+      --border-subtle: #1c1c20;
+      --border-strong: #323238;
+      --primary-bg: #f4f4f5;
+      --primary-hover: #e4e4e7;
+      --primary-fg: #09090b;
+      --accent: #3b82f6;
+      --accent-soft: rgba(59, 130, 246, 0.12);
+      --accent-border: rgba(59, 130, 246, 0.35);
+      --accent-text: #93c5fd;
+      --success: #10b981;
+      --success-soft: rgba(16, 185, 129, 0.12);
+      --success-border: rgba(16, 185, 129, 0.32);
+      --success-text: #6ee7b7;
+      --warning: #f59e0b;
+      --warning-soft: rgba(245, 158, 11, 0.12);
+      --warning-border: rgba(245, 158, 11, 0.32);
+      --warning-text: #fcd34d;
+      --danger: #ef4444;
+      --danger-soft: rgba(239, 68, 68, 0.12);
+      --danger-border: rgba(239, 68, 68, 0.35);
+      --danger-text: #fca5a5;
+      --shadow-floating: 0 1px 2px rgba(0, 0, 0, 0.25);
+      color-scheme: dark;
     }
 
     * { box-sizing: border-box; }
 
-    body {
+    html, body {
       margin: 0;
-      background: var(--bg);
-      color: var(--text);
-      font-family: var(--sans);
-      font-size: 14px;
-      line-height: 1.45;
+      padding: 0;
+      background: var(--background);
+      color: var(--foreground);
+      font-family: var(--font-sans);
+      font-weight: 400;
+      font-size: 13.5px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
     }
 
-    .page {
-      max-width: 1320px;
-      margin: 0 auto;
-      padding: 18px 20px 36px;
+    strong, b {
+      font-weight: 500;
     }
 
-    /* Header */
+    code {
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+
+    /* App Header Bar */
     .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .topbar-inner {
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 0 20px;
+      min-height: 52px;
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 14px;
-      padding: 13px 18px;
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      margin-bottom: 16px;
+      gap: 10px 16px;
     }
 
     .brand {
       display: flex;
-      flex-direction: column;
-      gap: 2px;
+      align-items: center;
     }
 
     .brand-row {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      flex-wrap: wrap;
-    }
-
-    h1 {
-      margin: 0;
-      font-size: 18px;
-      font-weight: 650;
-      letter-spacing: -0.01em;
-    }
-
-    .subtitle {
-      font-size: 12px;
-      color: var(--muted);
-    }
-
-    .subtitle code {
-      font-family: var(--mono);
-      color: var(--text);
-      font-size: 11.5px;
-    }
-
-    .pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      padding: 2px 9px;
-      border-radius: 999px;
-      background: var(--card-elev);
-      border: 1px solid var(--border);
-      font-size: 11.5px;
-      color: var(--muted);
-      font-family: var(--mono);
-    }
-
-    .pill.ok {
-      border-color: rgba(34, 197, 94, 0.45);
-      color: #86efac;
-      background: var(--success-soft);
-    }
-
-    .pill.err {
-      border-color: var(--danger);
-      color: #fca5a5;
-      background: var(--danger-soft);
-    }
-
-    .pill.accent {
-      border-color: rgba(79, 140, 255, 0.45);
-      color: #93c5fd;
-      background: var(--accent-soft);
-    }
-
-    .pill.warn {
-      border-color: rgba(245, 158, 11, 0.45);
-      color: #fde68a;
-      background: var(--warning-soft);
-    }
-
-    .header-actions {
       display: flex;
       align-items: center;
       gap: 8px;
       flex-wrap: wrap;
     }
 
+    h1 {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 500;
+      letter-spacing: -0.01em;
+      color: var(--foreground);
+      margin-right: 4px;
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .page {
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 20px 20px 44px;
+    }
+
+    /* Pills & Badges */
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: var(--radius-pill);
+      background: var(--surface-muted);
+      border: 1px solid var(--border);
+      font-size: 11.5px;
+      font-weight: 400;
+      color: var(--text-secondary);
+      font-family: var(--font-mono);
+      line-height: 1.4;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .pill.ok {
+      border-color: var(--success-border);
+      color: var(--success-text);
+      background: var(--success-soft);
+    }
+
+    .pill.err {
+      border-color: var(--danger-border);
+      color: var(--danger-text);
+      background: var(--danger-soft);
+    }
+
+    .pill.accent {
+      border-color: var(--accent-border);
+      color: var(--accent-text);
+      background: var(--accent-soft);
+    }
+
+    .pill.warn {
+      border-color: var(--warning-border);
+      color: var(--warning-text);
+      background: var(--warning-soft);
+    }
+
+    .yt-pill-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: var(--radius-pill);
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      font-size: 12px;
+      font-weight: 400;
+      color: var(--text-secondary);
+      cursor: pointer;
+      line-height: 1.35;
+      font-variant-numeric: tabular-nums;
+      transition: background-color 140ms ease-out, border-color 140ms ease-out, color 140ms ease-out, transform 90ms ease-out;
+    }
+
+    .yt-pill-btn:hover {
+      background: var(--surface-muted);
+      border-color: var(--border-strong);
+      color: var(--foreground);
+    }
+
+    .yt-pill-btn .dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--text-muted);
+      flex-shrink: 0;
+    }
+
+    .yt-pill-btn.ok {
+      border-color: var(--success-border);
+      color: var(--success-text);
+      background: var(--success-soft);
+    }
+
+    .yt-pill-btn.ok .dot {
+      background: var(--success);
+    }
+
+    .yt-pill-btn.warn {
+      border-color: var(--warning-border);
+      color: var(--warning-text);
+      background: var(--warning-soft);
+    }
+
+    .yt-pill-btn.warn .dot {
+      background: var(--warning);
+    }
+
     /* Buttons */
     button {
       font-family: inherit;
       font-size: 12.5px;
-      font-weight: 550;
-      border-radius: 8px;
-      border: 1px solid var(--border-strong);
-      background: var(--card-elev);
-      color: var(--text);
-      padding: 7px 12px;
+      font-weight: 500;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--foreground);
+      padding: 6px 11px;
       cursor: pointer;
-      transition: background 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      line-height: 1.35;
+      transition: background-color 140ms ease-out, border-color 140ms ease-out, color 140ms ease-out, opacity 120ms ease-out, transform 90ms ease-out;
     }
 
     button:hover:not(:disabled) {
-      background: #232a39;
-      border-color: #46526e;
+      background: var(--surface-muted);
+      border-color: var(--border-strong);
+    }
+
+    button:active:not(:disabled) {
+      transform: scale(0.97);
+    }
+
+    button:focus-visible {
+      transition: none;
+      outline: 2px solid var(--accent);
+      outline-offset: 1px;
     }
 
     button:disabled {
@@ -156,40 +309,59 @@
     }
 
     button.primary {
-      background: var(--accent);
-      border-color: var(--accent);
-      color: #ffffff;
-      font-weight: 600;
-      padding: 9px 16px;
-      font-size: 13.5px;
+      background: var(--primary-bg);
+      border-color: var(--primary-bg);
+      color: var(--primary-fg);
+      font-weight: 500;
+      padding: 7px 14px;
+      font-size: 13px;
     }
 
     button.primary:hover:not(:disabled) {
-      background: #3b7cf5;
-      border-color: #3b7cf5;
+      background: var(--primary-hover);
+      border-color: var(--primary-hover);
+    }
+
+    button.primary:disabled {
+      opacity: 1;
+      background: var(--surface-muted);
+      border-color: var(--border);
+      color: var(--text-muted);
     }
 
     button.danger {
       background: var(--danger-soft);
-      border-color: rgba(239, 68, 68, 0.45);
-      color: #fca5a5;
+      border-color: var(--danger-border);
+      color: var(--danger-text);
     }
 
     button.danger:hover:not(:disabled) {
-      background: rgba(239, 68, 68, 0.25);
+      border-color: var(--danger);
     }
 
     button.small {
       padding: 4px 9px;
-      font-size: 11.5px;
-      border-radius: 6px;
+      font-size: 12px;
+      border-radius: var(--radius-sm);
     }
 
-    /* Layout grid */
+    .theme-btn {
+      padding: 5px 9px;
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+
+    .theme-btn svg {
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
+    }
+
+    /* Layout Grid */
     .grid {
       display: grid;
-      grid-template-columns: minmax(460px, 1.1fr) minmax(380px, 0.9fr);
-      gap: 18px;
+      grid-template-columns: minmax(460px, 1.12fr) minmax(380px, 0.88fr);
+      gap: 16px;
       align-items: start;
     }
 
@@ -198,22 +370,28 @@
       .right-col { position: static !important; }
     }
 
+    @media (max-width: 640px) {
+      .topbar-inner { padding: 8px 14px; }
+      .page { padding: 14px 14px 32px; }
+    }
+
     .col {
       display: flex;
       flex-direction: column;
       gap: 14px;
+      min-width: 0;
     }
 
     .right-col {
       position: sticky;
-      top: 16px;
+      top: 68px;
     }
 
-    /* Cards */
+    /* Grounded Surfaces */
     .card {
-      background: var(--card);
+      background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 12px;
+      border-radius: var(--radius-lg);
       padding: 16px;
     }
 
@@ -226,53 +404,53 @@
     }
 
     .card-title {
-      font-size: 12.5px;
-      font-weight: 650;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-      color: #c7d0e0;
+      font-size: 13.5px;
+      font-weight: 500;
+      color: var(--foreground);
       margin: 0;
+      letter-spacing: -0.01em;
     }
 
-    /* Route Tabs */
+    /* Route Tabs (Arc Segmented Control) */
     .route-tabs {
       display: grid;
       grid-template-columns: 1fr 1fr;
-      background: var(--bg);
-      border: 1px solid var(--border-strong);
-      border-radius: 10px;
-      padding: 4px;
-      gap: 4px;
+      background: var(--surface-muted);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 3px;
+      gap: 3px;
       margin-bottom: 16px;
     }
 
     .route-tab {
       border: 1px solid transparent;
       background: transparent;
-      color: var(--muted);
-      padding: 9px 12px;
-      border-radius: 7px;
+      color: var(--text-secondary);
+      padding: 6px 12px;
+      border-radius: 6px;
       font-size: 13px;
-      font-weight: 600;
+      font-weight: 500;
       display: flex;
       align-items: center;
       justify-content: center;
-      gap: 7px;
+      gap: 6px;
     }
 
-    .route-tab:hover:not(.active) {
-      background: rgba(255, 255, 255, 0.03);
+    .route-tab:hover:not(.active):not(:disabled) {
+      background: transparent;
       border-color: transparent;
-      color: var(--text);
+      color: var(--foreground);
     }
 
     .route-tab.active {
-      background: var(--accent-soft);
-      border-color: rgba(79, 140, 255, 0.5);
-      color: #bcd4ff;
+      background: var(--surface);
+      border-color: var(--border);
+      color: var(--foreground);
+      box-shadow: var(--shadow-floating);
     }
 
-    /* Form fields */
+    /* Form Fields */
     .fields {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -283,6 +461,7 @@
       display: flex;
       flex-direction: column;
       gap: 5px;
+      min-width: 0;
     }
 
     .field.span-2 {
@@ -304,34 +483,33 @@
 
     label.field-label {
       font-size: 12.5px;
-      font-weight: 600;
-      color: var(--text);
+      font-weight: 500;
+      color: var(--foreground);
       display: inline-flex;
       align-items: center;
       gap: 6px;
     }
 
     .flag-tag {
-      font-family: var(--mono);
+      font-family: var(--font-mono);
       font-size: 11px;
-      color: var(--accent);
-      background: var(--accent-soft);
-      padding: 1px 6px;
+      color: var(--text-secondary);
+      background: var(--surface-muted);
+      border: 1px solid var(--border-subtle);
+      padding: 0 5px;
       border-radius: 4px;
-      font-weight: 500;
+      font-weight: 400;
     }
 
     .custom-pill {
       display: none;
-      font-size: 10.5px;
-      font-weight: 650;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
+      font-size: 11px;
+      font-weight: 500;
       padding: 1px 6px;
-      border-radius: 999px;
+      border-radius: var(--radius-pill);
       background: var(--accent-soft);
-      color: #8ab4ff;
-      border: 1px solid rgba(79, 140, 255, 0.35);
+      color: var(--accent-text);
+      border: 1px solid var(--accent-border);
     }
 
     .field.is-custom .custom-pill,
@@ -342,7 +520,7 @@
     .field.is-custom input:not([type="checkbox"]):not([type="radio"]),
     .field.is-custom select,
     .field.is-custom textarea {
-      border-color: rgba(79, 140, 255, 0.55);
+      border-color: var(--accent-border);
     }
 
     input[type="text"],
@@ -350,20 +528,34 @@
     textarea,
     select {
       width: 100%;
-      background: var(--bg);
-      color: var(--text);
-      border: 1px solid var(--border-strong);
-      border-radius: 8px;
-      padding: 8px 10px;
+      background: var(--surface);
+      color: var(--foreground);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 7px 10px;
       font-size: 13px;
       font-family: inherit;
+      font-weight: 400;
       outline: none;
-      transition: border-color 0.12s ease;
+      transition: border-color 140ms ease-out;
+    }
+
+    input[type="text"]::placeholder,
+    input[type="number"]::placeholder,
+    textarea::placeholder {
+      color: var(--text-muted);
     }
 
     textarea {
       resize: vertical;
-      min-height: 74px;
+      min-height: 76px;
+    }
+
+    input[type="text"]:hover:not(:disabled),
+    input[type="number"]:hover:not(:disabled),
+    textarea:hover:not(:disabled),
+    select:hover:not(:disabled) {
+      border-color: var(--border-strong);
     }
 
     input[type="text"]:focus,
@@ -373,28 +565,41 @@
       border-color: var(--accent);
     }
 
+    input[type="text"]:focus-visible,
+    input[type="number"]:focus-visible,
+    textarea:focus-visible,
+    select:focus-visible {
+      transition: none;
+      outline: 2px solid var(--accent);
+      outline-offset: 0;
+    }
+
     input:disabled,
     select:disabled,
     textarea:disabled {
       opacity: 0.5;
       cursor: not-allowed;
+      background: var(--surface-subtle);
     }
 
     .mono-input {
-      font-family: var(--mono) !important;
+      font-family: var(--font-mono) !important;
       font-size: 12.5px !important;
     }
 
     .default-note {
-      font-size: 11.5px;
-      color: var(--muted);
-      line-height: 1.35;
+      font-size: 12px;
+      color: var(--text-secondary);
+      line-height: 1.4;
     }
 
     .default-note code {
-      font-family: var(--mono);
-      font-size: 11px;
-      color: #b7c2d6;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--foreground);
+      background: var(--surface-muted);
+      padding: 0 4px;
+      border-radius: 3px;
     }
 
     .input-row {
@@ -411,15 +616,15 @@
       margin-top: 14px;
       display: flex;
       align-items: center;
-      gap: 10px;
+      gap: 8px;
       flex-wrap: wrap;
     }
 
-    /* Checkboxes / Toggles */
+    /* Checkboxes / Toggles (flat hairline rows, no nested card boxes) */
     .toggles {
       display: flex;
       flex-wrap: wrap;
-      gap: 10px;
+      gap: 8px;
       grid-column: span 2;
     }
 
@@ -432,15 +637,16 @@
       flex-direction: column;
       gap: 3px;
       padding: 8px 10px;
-      border-radius: 8px;
+      border-radius: var(--radius-sm);
       border: 1px solid var(--border);
-      background: var(--bg);
+      background: var(--surface-subtle);
       min-width: 155px;
       flex: 1 1 165px;
     }
 
     .toggle-row.is-custom {
-      border-color: rgba(79, 140, 255, 0.55);
+      border-color: var(--accent-border);
+      background: var(--accent-soft);
     }
 
     .toggle-top {
@@ -455,14 +661,15 @@
       align-items: center;
       gap: 7px;
       font-size: 12.5px;
-      font-weight: 600;
+      font-weight: 500;
+      color: var(--foreground);
       cursor: pointer;
     }
 
     .toggle-label input[type="checkbox"] {
-      width: 15px;
-      height: 15px;
-      accent-color: var(--accent);
+      width: 14px;
+      height: 14px;
+      accent-color: var(--primary-bg);
       cursor: pointer;
       margin: 0;
     }
@@ -476,27 +683,29 @@
     }
 
     .chip {
-      font-size: 11.5px;
-      padding: 3px 8px;
-      border-radius: 999px;
-      border: 1px solid var(--border-strong);
-      background: var(--card-elev);
-      color: #c5cfe0;
+      font-size: 12px;
+      font-weight: 400;
+      padding: 3px 9px;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      color: var(--text-secondary);
       cursor: pointer;
     }
 
     .chip:hover {
-      border-color: var(--accent);
-      color: #fff;
+      border-color: var(--border-strong);
+      background: var(--surface-muted);
+      color: var(--foreground);
     }
 
     /* Segmented control */
     .segmented {
       display: grid;
       grid-template-columns: repeat(3, 1fr);
-      background: var(--bg);
-      border: 1px solid var(--border-strong);
-      border-radius: 8px;
+      background: var(--surface-muted);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
       padding: 3px;
       gap: 3px;
     }
@@ -504,30 +713,37 @@
     .segmented label {
       text-align: center;
       padding: 5px 8px;
-      border-radius: 6px;
+      border-radius: 5px;
       font-size: 12px;
-      font-weight: 550;
-      color: var(--muted);
+      font-weight: 500;
+      color: var(--text-secondary);
       cursor: pointer;
       user-select: none;
+      border: 1px solid transparent;
+      transition: color 140ms ease-out, background-color 140ms ease-out;
+    }
+
+    .segmented label:hover {
+      color: var(--foreground);
     }
 
     .segmented input { display: none; }
 
     .segmented label:has(input:checked) {
-      background: var(--accent-soft);
-      color: #a8c7ff;
-      border: 1px solid rgba(79, 140, 255, 0.45);
+      background: var(--surface);
+      color: var(--foreground);
+      border-color: var(--border);
+      box-shadow: var(--shadow-floating);
     }
 
     .hidden { display: none !important; }
 
     .req-badge {
-      font-size: 10.5px;
-      font-weight: 650;
-      color: #fcd34d;
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--warning-text);
       background: var(--warning-soft);
-      border: 1px solid rgba(245, 158, 11, 0.4);
+      border: 1px solid var(--warning-border);
       padding: 1px 6px;
       border-radius: 4px;
     }
@@ -547,9 +763,9 @@
       grid-template-columns: 160px 1fr;
       gap: 12px;
       padding: 10px;
-      border-radius: 10px;
-      background: var(--bg);
-      border: 1px solid rgba(79, 140, 255, 0.55);
+      border-radius: var(--radius-md);
+      background: var(--surface-subtle);
+      border: 1px solid var(--accent-border);
       align-items: start;
     }
 
@@ -561,8 +777,9 @@
       width: 100%;
       aspect-ratio: 16 / 9;
       object-fit: cover;
-      border-radius: 7px;
-      background: #0a0c10;
+      border-radius: var(--radius-sm);
+      background: var(--surface-muted);
+      border: 1px solid var(--border-subtle);
       display: block;
     }
 
@@ -575,15 +792,15 @@
 
     .match-title {
       font-size: 13.5px;
-      font-weight: 650;
-      color: #dbe6ff;
+      font-weight: 500;
+      color: var(--foreground);
       text-decoration: none;
-      line-height: 1.3;
+      line-height: 1.35;
     }
 
     .match-title:hover {
       text-decoration: underline;
-      color: #fff;
+      color: var(--accent-text);
     }
 
     .match-meta {
@@ -591,14 +808,14 @@
       flex-wrap: wrap;
       gap: 6px;
       align-items: center;
-      font-size: 11.5px;
-      color: var(--muted);
+      font-size: 12px;
+      color: var(--text-secondary);
     }
 
     .alt-list {
       display: flex;
       flex-direction: column;
-      gap: 6px;
+      gap: 4px;
     }
 
     .alt-item {
@@ -607,22 +824,23 @@
       justify-content: space-between;
       gap: 10px;
       padding: 7px 10px;
-      border-radius: 8px;
-      background: var(--bg);
+      border-radius: var(--radius-sm);
+      background: var(--surface);
       border: 1px solid var(--border);
       text-align: left;
       width: 100%;
-      color: var(--text);
+      color: var(--foreground);
+      font-weight: 400;
     }
 
     .alt-item:hover {
-      border-color: var(--accent);
-      background: #141924;
+      border-color: var(--border-strong);
+      background: var(--surface-subtle);
     }
 
     .alt-title {
       font-size: 12.5px;
-      font-weight: 550;
+      font-weight: 500;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -631,8 +849,8 @@
     }
 
     .alt-sub {
-      font-size: 11px;
-      color: var(--muted);
+      font-size: 11.5px;
+      color: var(--text-secondary);
       white-space: nowrap;
     }
 
@@ -661,67 +879,90 @@
       display: flex;
       align-items: center;
       gap: 8px;
-      font-size: 12.5px;
-      font-weight: 650;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-      color: #c7d0e0;
+      font-size: 13.5px;
+      font-weight: 500;
+      color: var(--foreground);
+      letter-spacing: -0.01em;
+    }
+
+    .chevron {
+      width: 14px;
+      height: 14px;
+      display: inline-block;
+      position: relative;
+      color: var(--text-muted);
+      transition: transform 160ms ease-out;
+      flex-shrink: 0;
+    }
+
+    .chevron::before {
+      content: "";
+      position: absolute;
+      left: 4px;
+      top: 3px;
+      width: 5px;
+      height: 5px;
+      border-right: 1.5px solid currentColor;
+      border-bottom: 1.5px solid currentColor;
+      transform: rotate(45deg);
+    }
+
+    details[open] > summary .chevron {
+      transform: rotate(180deg);
     }
 
     .sub-section {
-      margin-top: 14px;
-      padding-top: 12px;
+      margin-top: 16px;
+      padding-top: 14px;
       border-top: 1px solid var(--border);
     }
 
     .sub-heading {
-      font-size: 11.5px;
-      font-weight: 650;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-      color: var(--muted);
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--foreground);
       margin: 0 0 10px 0;
     }
 
     /* Command Preview & Console */
     .cmd-box {
-      background: var(--bg);
-      border: 1px solid var(--border-strong);
-      border-radius: 8px;
+      background: var(--console-bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
       padding: 10px 12px;
-      font-family: var(--mono);
+      font-family: var(--font-mono);
       font-size: 12px;
       line-height: 1.5;
-      color: #dbe6ff;
+      color: var(--foreground);
       word-break: break-all;
       white-space: pre-wrap;
       margin: 0 0 10px 0;
     }
 
     .banner {
-      border-radius: 8px;
+      border-radius: var(--radius-sm);
       padding: 8px 10px;
-      font-size: 12px;
+      font-size: 12.5px;
       margin-bottom: 10px;
       border: 1px solid transparent;
     }
 
     .banner.info {
       background: var(--accent-soft);
-      border-color: rgba(79, 140, 255, 0.35);
-      color: #cfe0ff;
+      border-color: var(--accent-border);
+      color: var(--accent-text);
     }
 
     .banner.warn {
       background: var(--warning-soft);
-      border-color: rgba(245, 158, 11, 0.4);
-      color: #fde68a;
+      border-color: var(--warning-border);
+      color: var(--warning-text);
     }
 
     .banner.error {
       background: var(--danger-soft);
-      border-color: rgba(239, 68, 68, 0.45);
-      color: #fecaca;
+      border-color: var(--danger-border);
+      color: var(--danger-text);
     }
 
     .run-actions {
@@ -748,38 +989,40 @@
     .status-pill {
       display: inline-flex;
       align-items: center;
-      gap: 6px;
-      padding: 3px 9px;
-      border-radius: 999px;
+      gap: 5px;
+      padding: 2px 9px;
+      border-radius: var(--radius-pill);
       font-size: 11.5px;
-      font-weight: 650;
-      border: 1px solid var(--border-strong);
-      background: var(--bg);
-      color: var(--muted);
+      font-weight: 500;
+      border: 1px solid var(--border);
+      background: var(--surface-muted);
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
     }
 
     .status-pill.running {
-      color: #93c5fd;
+      color: var(--accent-text);
       background: var(--accent-soft);
-      border-color: rgba(79, 140, 255, 0.5);
+      border-color: var(--accent-border);
     }
 
     .status-pill.ok {
-      color: #86efac;
+      color: var(--success-text);
       background: var(--success-soft);
-      border-color: rgba(34, 197, 94, 0.45);
+      border-color: var(--success-border);
     }
 
     .status-pill.fail {
-      color: #fca5a5;
+      color: var(--danger-text);
       background: var(--danger-soft);
-      border-color: rgba(239, 68, 68, 0.45);
+      border-color: var(--danger-border);
     }
 
     .timer {
-      font-family: var(--mono);
-      font-size: 11.5px;
-      color: var(--muted);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
     }
 
     .console-right {
@@ -787,7 +1030,7 @@
       align-items: center;
       gap: 10px;
       font-size: 12px;
-      color: var(--muted);
+      color: var(--text-secondary);
     }
 
     .console-right label {
@@ -797,108 +1040,81 @@
       cursor: pointer;
     }
 
+    .console-right input[type="checkbox"] {
+      accent-color: var(--primary-bg);
+    }
+
     pre.log-box {
       margin: 10px 0 0 0;
-      background: #0a0c10;
+      background: var(--console-bg);
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: var(--radius-md);
       padding: 10px 12px;
       height: 310px;
       overflow-y: auto;
-      font-family: var(--mono);
+      font-family: var(--font-mono);
       font-size: 11.5px;
-      line-height: 1.45;
-      color: #cbd5e1;
+      line-height: 1.5;
+      color: var(--console-fg);
       white-space: pre-wrap;
       word-break: break-word;
+    }
+
+    pre.log-box::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+
+    pre.log-box::-webkit-scrollbar-thumb {
+      background: var(--border-strong);
+      border-radius: 999px;
     }
 
     .result-card {
       margin-top: 10px;
       padding: 10px 12px;
-      border-radius: 8px;
-      background: var(--bg);
-      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-md);
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
       font-size: 12px;
     }
 
-    .result-card.ok { border-color: rgba(34, 197, 94, 0.45); }
-    .result-card.fail { border-color: rgba(239, 68, 68, 0.45); }
+    .result-card.ok { border-color: var(--success-border); }
+    .result-card.fail { border-color: var(--danger-border); }
 
     .result-title {
-      font-weight: 650;
+      font-weight: 500;
       margin-bottom: 6px;
       display: flex;
       align-items: center;
       justify-content: space-between;
+      color: var(--foreground);
     }
 
     .kv-grid {
       display: grid;
       grid-template-columns: auto 1fr;
-      gap: 4px 12px;
+      gap: 5px 14px;
       font-size: 12px;
     }
 
     .kv-k {
-      color: var(--muted);
-      font-weight: 550;
+      color: var(--text-secondary);
+      font-weight: 400;
     }
 
     .kv-v {
-      color: var(--text);
-      font-family: var(--mono);
+      color: var(--foreground);
+      font-family: var(--font-mono);
       font-size: 11.5px;
       word-break: break-all;
     }
 
-    /* YouTube Shorts status & setup */
-    .yt-pill-btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      padding: 2px 10px;
-      border-radius: 999px;
-      background: var(--card-elev);
-      border: 1px solid var(--border-strong);
-      font-size: 11.5px;
-      color: var(--muted);
-      cursor: pointer;
-    }
-
-    .yt-pill-btn .dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: var(--muted);
-      flex-shrink: 0;
-    }
-
-    .yt-pill-btn.ok {
-      border-color: rgba(34, 197, 94, 0.45);
-      color: #86efac;
-      background: var(--success-soft);
-    }
-
-    .yt-pill-btn.ok .dot {
-      background: var(--success);
-      box-shadow: 0 0 6px rgba(34, 197, 94, 0.7);
-    }
-
-    .yt-pill-btn.warn {
-      border-color: rgba(245, 158, 11, 0.45);
-      color: #fde68a;
-      background: var(--warning-soft);
-    }
-
-    .yt-pill-btn.warn .dot {
-      background: var(--warning);
-    }
-
+    /* YouTube Connection & Setup (flat hairline strips, no nested card clutter) */
     .yt-conn-box {
-      background: var(--bg);
-      border: 1px solid var(--border-strong);
-      border-radius: 10px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
       padding: 12px;
       display: flex;
       flex-direction: column;
@@ -921,27 +1137,25 @@
     }
 
     .yt-avatar {
-      width: 32px;
-      height: 32px;
+      width: 30px;
+      height: 30px;
       border-radius: 50%;
       object-fit: cover;
-      border: 1px solid var(--border-strong);
-      background: var(--card-elev);
+      border: 1px solid var(--border);
+      background: var(--surface-muted);
     }
 
     .yt-wizard {
-      background: var(--bg);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 10px 12px;
-      margin-bottom: 12px;
+      padding: 10px 0 2px;
+      border-top: 1px solid var(--border-subtle);
+      margin-bottom: 10px;
     }
 
     .yt-wizard summary {
       cursor: pointer;
       font-size: 12.5px;
-      font-weight: 650;
-      color: #c7d0e0;
+      font-weight: 500;
+      color: var(--foreground);
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -957,11 +1171,11 @@
     }
 
     .yt-steps {
-      margin: 0 0 10px 0;
+      margin: 0 0 12px 0;
       padding-left: 18px;
       font-size: 12px;
-      color: #cbd5e1;
-      line-height: 1.5;
+      color: var(--text-secondary);
+      line-height: 1.55;
     }
 
     .yt-steps li {
@@ -974,8 +1188,13 @@
       gap: 3px;
     }
 
+    .yt-links a,
+    .inline-link {
+      color: var(--accent-text);
+      text-decoration: underline;
+    }
+
     .yt-links a {
-      color: #93c5fd;
       text-decoration: none;
     }
 
@@ -992,11 +1211,10 @@
     }
 
     .quota-bar {
-      height: 8px;
+      height: 6px;
       width: 100%;
-      background: var(--bg);
-      border: 1px solid var(--border);
-      border-radius: 999px;
+      background: var(--surface-muted);
+      border-radius: var(--radius-pill);
       overflow: hidden;
     }
 
@@ -1004,7 +1222,7 @@
       height: 100%;
       width: 0%;
       background: var(--accent);
-      transition: width 0.2s ease;
+      transition: width 200ms ease-out;
     }
 
     .quota-fill.full {
@@ -1019,14 +1237,14 @@
     }
 
     .batch-card {
-      background: var(--bg);
+      background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 9px 11px;
+      border-radius: var(--radius-md);
+      padding: 10px 12px;
     }
 
     .batch-card.ready {
-      border-color: rgba(79, 140, 255, 0.45);
+      border-color: var(--accent-border);
     }
 
     .batch-head {
@@ -1034,10 +1252,11 @@
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      font-size: 12px;
-      font-weight: 650;
+      font-size: 12.5px;
+      font-weight: 500;
       margin-bottom: 6px;
       flex-wrap: wrap;
+      color: var(--foreground);
     }
 
     .batch-actions {
@@ -1048,8 +1267,8 @@
     }
 
     .batch-actions button {
-      padding: 2px 7px;
-      font-size: 11px;
+      padding: 2px 8px;
+      font-size: 11.5px;
     }
 
     .backlog-row {
@@ -1065,8 +1284,8 @@
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      padding: 5px 0;
-      border-top: 1px solid rgba(255, 255, 255, 0.05);
+      padding: 6px 0;
+      border-top: 1px solid var(--border-subtle);
       font-size: 12px;
     }
 
@@ -1078,8 +1297,8 @@
     }
 
     .queue-item-title {
-      font-weight: 550;
-      color: var(--text);
+      font-weight: 500;
+      color: var(--foreground);
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -1087,8 +1306,8 @@
 
     .queue-item-meta {
       font-size: 11px;
-      color: var(--muted);
-      font-family: var(--mono);
+      color: var(--text-secondary);
+      font-family: var(--font-mono);
     }
 
     .queue-item-actions {
@@ -1102,23 +1321,42 @@
       font-size: 11px;
     }
 
+    .missing-tag {
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--danger-text);
+      margin-left: 4px;
+    }
+
+    .history-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 5px 0;
+      border-top: 1px solid var(--border-subtle);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-secondary);
+    }
+
     pre.mini-code {
       margin: 6px 0 0 0;
-      background: #0a0c10;
+      background: var(--console-bg);
       border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 7px 9px;
-      font-family: var(--mono);
+      border-radius: var(--radius-sm);
+      padding: 8px 10px;
+      font-family: var(--font-mono);
       font-size: 11px;
-      color: #cbd5e1;
+      color: var(--console-fg);
       overflow-x: auto;
       white-space: pre;
     }
   </style>
 </head>
 <body>
-  <div class="page">
-    <header class="topbar">
+  <header class="topbar">
+    <div class="topbar-inner">
       <div class="brand">
         <div class="brand-row">
           <h1>Clipper Agent</h1>
@@ -1127,20 +1365,31 @@
             <span class="dot"></span>
             <span id="ytHeaderText">YouTube: checking...</span>
           </button>
-          <button type="button" class="yt-pill-btn hidden" id="ytQueueHeaderPill" title="Open YouTube Upload Queue &amp; Batch Plan">
+          <button type="button" class="yt-pill-btn hidden" id="ytQueueHeaderPill" title="Open YouTube upload queue &amp; batch plan">
             <span class="dot"></span>
             <span id="ytQueueHeaderText">Queue: 0 pending</span>
           </button>
         </div>
-        <div class="subtitle">Local clipping studio for <code>bin/run_daily.py</code></div>
       </div>
       <div class="header-actions">
-        <button type="button" id="btnQuickCheck" title="Run environment check (bin/run_daily.py check)">Check Env</button>
+        <button type="button" id="btnQuickCheck" title="Run environment check (bin/run_daily.py check)">Check env</button>
         <button type="button" id="btnQuickStatus" title="Print current run state (bin/run_daily.py status)">Status</button>
         <button type="button" id="btnReset">Reset</button>
+        <button type="button" class="theme-btn" id="btnThemeToggle" aria-label="Toggle color theme" title="Toggle light/dark theme">
+          <svg id="themeIconSun" class="hidden" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="8" cy="8" r="3" />
+            <path d="M8 1.5v1.3M8 13.2v1.3M1.5 8h1.3M13.2 8h1.3M3.4 3.4l.9.9M11.7 11.7l.9.9M3.4 12.6l.9-.9M11.7 4.3l.9-.9" />
+          </svg>
+          <svg id="themeIconMoon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M13.2 9.8A5.5 5.5 0 0 1 6.2 2.8a5.5 5.5 0 1 0 7 7z" />
+          </svg>
+          <span id="themeToggleLabel">Dark</span>
+        </button>
       </div>
-    </header>
+    </div>
+  </header>
 
+  <div class="page">
     <div id="configErrorBanner" class="banner error hidden"></div>
 
     <div class="grid">
@@ -1153,10 +1402,10 @@
             <button type="button" class="route-tab" id="tabDescribe" data-route="describe">Describe (AI)</button>
           </div>
 
-          <div id="pendingBacklogBanner" class="banner warn hidden" style="margin-bottom: 12px;">
+          <div id="pendingBacklogBanner" class="banner warn hidden">
             <div class="backlog-row">
               <span id="pendingBacklogText"></span>
-              <button type="button" class="small" id="btnJumpToQueueFromWarn">Manage Queue</button>
+              <button type="button" class="small" id="btnJumpToQueueFromWarn">Manage queue</button>
             </div>
           </div>
 
@@ -1165,7 +1414,7 @@
             <div class="fields">
               <div class="field span-2">
                 <div class="field-head">
-                  <label class="field-label" for="r1-vod">YouTube URL or Video ID</label>
+                  <label class="field-label" for="r1-vod">YouTube URL or video ID</label>
                 </div>
                 <input type="text" id="r1-vod" class="mono-input" placeholder="https://www.youtube.com/watch?v=... or 11-char video ID" />
                 <div class="default-note">Creator avatar/facecam layout and topic/hashtags are auto-detected from the video.</div>
@@ -1173,7 +1422,7 @@
 
               <div class="field">
                 <div class="field-head">
-                  <label class="field-label" for="r1-clips">Number of Clips</label>
+                  <label class="field-label" for="r1-clips">Number of clips</label>
                 </div>
                 <input type="number" id="r1-clips" min="1" step="1" value="6" />
                 <div class="default-note">Default: <code>6</code> clips</div>
@@ -1196,7 +1445,7 @@
             </div>
 
             <div class="cta-row">
-              <button type="button" class="primary" id="btnStartUrl">Start Clipping</button>
+              <button type="button" class="primary" id="btnStartUrl">Start clipping</button>
             </div>
           </div>
 
@@ -1207,13 +1456,13 @@
                 <div class="field-head">
                   <label class="field-label" for="r2-prompt">What do you want clipped?</label>
                 </div>
-                <textarea id="r2-prompt" placeholder="e.g. mr beast lamborghini video  or  the burnt peanut gta 6 stream"></textarea>
+                <textarea id="r2-prompt" placeholder="e.g. mr beast lamborghini video or the burnt peanut gta 6 stream"></textarea>
                 <div class="default-note">Your local model searches YouTube and lets you confirm the exact match before clipping.</div>
               </div>
 
               <div class="field">
                 <div class="field-head">
-                  <label class="field-label" for="r2-clips">Number of Clips</label>
+                  <label class="field-label" for="r2-clips">Number of clips</label>
                 </div>
                 <input type="number" id="r2-clips" min="1" step="1" value="6" />
                 <div class="default-note">Default: <code>6</code> (or mention count in prompt)</div>
@@ -1236,7 +1485,7 @@
             </div>
 
             <div class="cta-row">
-              <button type="button" class="primary" id="btnFindVideo">Find Video</button>
+              <button type="button" class="primary" id="btnFindVideo">Find video</button>
               <span class="default-note hidden" id="resolveBusyText">Searching YouTube &amp; asking local model...</span>
             </div>
 
@@ -1249,14 +1498,14 @@
               <div id="selectedMatchBox"></div>
 
               <div id="alternatesWrap" class="hidden">
-                <div class="default-note" style="margin-bottom: 6px; font-weight: 600;">Other matches (click to switch):</div>
+                <div class="default-note" style="margin-bottom: 6px; font-weight: 500;">Other matches (click to switch):</div>
                 <div id="alternatesList" class="alt-list"></div>
               </div>
 
               <div id="resolveSummaryChips" class="chips"></div>
 
               <div class="cta-row" style="margin-top: 4px;">
-                <button type="button" class="primary" id="btnConfirmStart">Confirm &amp; Start Clipping</button>
+                <button type="button" class="primary" id="btnConfirmStart">Confirm &amp; start clipping</button>
               </div>
             </div>
           </div>
@@ -1266,8 +1515,8 @@
         <section class="card">
           <details class="drawer" id="youtubeDrawer">
             <summary>
-              <span class="drawer-title">YouTube Upload <span class="pill" id="ytStatusPill">Checking...</span></span>
-              <span class="default-note">toggle</span>
+              <span class="drawer-title">YouTube upload <span class="pill" id="ytStatusPill">Checking...</span></span>
+              <span class="chevron" aria-hidden="true"></span>
             </summary>
 
             <div class="fields">
@@ -1282,7 +1531,7 @@
 
                 <div class="toggle-row" id="wrap-no-upload">
                   <div class="toggle-top">
-                    <label class="toggle-label"><input type="checkbox" id="f-no-upload" /> Skip Upload <span class="flag-tag">--no-upload</span></label>
+                    <label class="toggle-label"><input type="checkbox" id="f-no-upload" /> Skip upload <span class="flag-tag">--no-upload</span></label>
                     <span class="custom-pill">Custom</span>
                   </div>
                   <div class="default-note">Skip YouTube upload during <code>all</code></div>
@@ -1290,7 +1539,7 @@
 
                 <div class="toggle-row" id="wrap-upload-dry-run">
                   <div class="toggle-top">
-                    <label class="toggle-label"><input type="checkbox" id="f-upload-dry-run" /> Dry Run <span class="flag-tag">--upload-dry-run</span></label>
+                    <label class="toggle-label"><input type="checkbox" id="f-upload-dry-run" /> Dry run <span class="flag-tag">--upload-dry-run</span></label>
                     <span class="custom-pill">Custom</span>
                   </div>
                   <div class="default-note">Preview upload metadata only</div>
@@ -1313,7 +1562,7 @@
 
               <div class="field" id="wrap-schedule-hours">
                 <div class="field-head">
-                  <label class="field-label" for="f-schedule-hours">Schedule Spacing (hrs) <span class="flag-tag">--schedule-hours</span></label>
+                  <label class="field-label" for="f-schedule-hours">Schedule spacing (hrs) <span class="flag-tag">--schedule-hours</span></label>
                   <span class="custom-pill">Custom</span>
                 </div>
                 <input type="number" id="f-schedule-hours" min="0" step="any" placeholder="Config default (0 = immediate)" />
@@ -1322,21 +1571,21 @@
             </div>
 
             <div class="sub-section">
-              <h3 class="sub-heading">Channel OAuth Connection</h3>
+              <h3 class="sub-heading">Channel OAuth connection</h3>
 
               <div class="yt-conn-box">
                 <div class="yt-conn-top">
                   <div class="yt-channel-row hidden" id="ytChannelRow">
                     <img class="yt-avatar hidden" id="ytAvatar" alt="Channel avatar" />
                     <div>
-                      <div style="font-weight: 650; font-size: 13px;" id="ytChannelName"></div>
-                      <div class="default-note" style="font-family: var(--mono);" id="ytChannelMeta"></div>
+                      <div style="font-weight: 500; font-size: 13px;" id="ytChannelName"></div>
+                      <div class="default-note" style="font-family: var(--font-mono);" id="ytChannelMeta"></div>
                     </div>
                   </div>
                   <div id="ytConnInfo" class="default-note">Loading YouTube status...</div>
                   <div class="cta-row" style="margin: 0;">
-                    <button type="button" class="primary small" id="btnYtConnect">Connect Channel (OAuth)</button>
-                    <button type="button" class="small" id="btnYtRefresh">Verify Status</button>
+                    <button type="button" class="primary small" id="btnYtConnect">Connect channel (OAuth)</button>
+                    <button type="button" class="small" id="btnYtRefresh">Verify status</button>
                     <button type="button" class="small danger hidden" id="btnYtDisconnect">Disconnect</button>
                   </div>
                 </div>
@@ -1348,15 +1597,15 @@
 
               <details class="yt-wizard" id="ytSetupDetails" open>
                 <summary>
-                  <span>OAuth Setup Wizard (Google Cloud Desktop App)</span>
-                  <span class="default-note">expand / collapse</span>
+                  <span>OAuth setup wizard (Google Cloud Desktop app)</span>
+                  <span class="chevron" aria-hidden="true"></span>
                 </summary>
                 <ol class="yt-steps">
                   <li>Open <strong>Google Cloud Console</strong>, create or select a project, and enable <strong>YouTube Data API v3</strong>.</li>
-                  <li>Under <strong>OAuth consent screen</strong> (External), add your Google email to <strong>Audience → Test users</strong> (required while in Testing mode).</li>
-                  <li>Under <strong>Clients</strong>, create an OAuth Client ID of type <strong>Desktop app</strong> (recommended — works on any localhost port without configuring redirect URIs).</li>
-                  <li>Load or paste <code>client_secret_*.json</code> below (or enter Client ID &amp; Secret) and click <strong>Save Credentials</strong>.</li>
-                  <li>Click <strong>Connect Channel (OAuth)</strong> above and approve YouTube upload access.</li>
+                  <li>Under <strong>OAuth consent screen</strong> (External), add your Google email to <strong>Audience &rarr; Test users</strong> (required while in Testing mode).</li>
+                  <li>Under <strong>Clients</strong>, create an OAuth Client ID of type <strong>Desktop app</strong> (recommended &mdash; works on any localhost port without configuring redirect URIs).</li>
+                  <li>Load or paste <code>client_secret_*.json</code> below (or enter Client ID &amp; Secret) and click <strong>Save credentials</strong>.</li>
+                  <li>Click <strong>Connect channel (OAuth)</strong> above and approve YouTube upload access.</li>
                 </ol>
                 <div class="fields">
                   <div class="field">
@@ -1376,7 +1625,7 @@
                   </div>
                   <div class="field span-2">
                     <div class="cta-row" style="margin: 0;">
-                      <button type="button" class="small" id="btnYtSaveCreds">Save Credentials</button>
+                      <button type="button" class="small" id="btnYtSaveCreds">Save credentials</button>
                       <span class="default-note" id="ytCredsSavedNote">Stored with <code>0600</code> permissions outside git.</span>
                     </div>
                   </div>
@@ -1397,7 +1646,7 @@
             </div>
 
             <div class="sub-section">
-              <h3 class="sub-heading">Saved Config Defaults (<code>config.json → youtube</code>)</h3>
+              <h3 class="sub-heading">Saved config defaults (<code>config.json &rarr; youtube</code>)</h3>
               <div class="fields">
                 <div class="toggle-row" style="grid-column: span 2;">
                   <div class="toggle-top">
@@ -1406,7 +1655,7 @@
                   <div class="default-note">Automatically run <code>upload</code> at the end of <code>bin/run.sh all</code></div>
                 </div>
                 <div class="field">
-                  <label class="field-label" for="f-yt-cfg-privacy">Default Privacy</label>
+                  <label class="field-label" for="f-yt-cfg-privacy">Default privacy</label>
                   <select id="f-yt-cfg-privacy">
                     <option value="private">private (recommended draft)</option>
                     <option value="unlisted">unlisted</option>
@@ -1414,15 +1663,15 @@
                   </select>
                 </div>
                 <div class="field">
-                  <label class="field-label" for="f-yt-cfg-spacing">Default Spacing (hours)</label>
+                  <label class="field-label" for="f-yt-cfg-spacing">Default spacing (hours)</label>
                   <input type="number" id="f-yt-cfg-spacing" min="0" step="any" placeholder="0" />
                 </div>
                 <div class="field">
-                  <label class="field-label" for="f-yt-cfg-daily-limit">Daily Upload Limit</label>
+                  <label class="field-label" for="f-yt-cfg-daily-limit">Daily upload limit</label>
                   <input type="number" id="f-yt-cfg-daily-limit" min="1" step="1" placeholder="6" />
                 </div>
                 <div class="field">
-                  <label class="field-label" for="f-yt-cfg-queue-order">Queue Order</label>
+                  <label class="field-label" for="f-yt-cfg-queue-order">Queue order</label>
                   <select id="f-yt-cfg-queue-order">
                     <option value="round_robin">round_robin — alternate creators/runs</option>
                     <option value="fifo">fifo — oldest queued first</option>
@@ -1451,16 +1700,16 @@
                 </div>
               </div>
               <div class="cta-row" style="margin-top: 10px;">
-                <button type="button" class="small" id="btnYtSaveSettings">Save Defaults to config.json</button>
-                <button type="button" class="primary small" id="btnUploadRunNow">Upload Selected Run Now</button>
-                <button type="button" class="small" id="btnUploadDryRun">Dry-Run Upload Preview</button>
+                <button type="button" class="small" id="btnYtSaveSettings">Save defaults to config.json</button>
+                <button type="button" class="primary small" id="btnUploadRunNow">Upload selected run now</button>
+                <button type="button" class="small" id="btnUploadDryRun">Dry-run upload preview</button>
                 <span class="default-note" id="ytSettingsSavedNote"></span>
               </div>
             </div>
 
             <div class="sub-section" id="ytQueueSection">
               <div class="card-header" style="margin-bottom: 8px;">
-                <h3 class="sub-heading" style="margin: 0;">Upload Queue &amp; Batch Plan</h3>
+                <h3 class="sub-heading" style="margin: 0;">Upload queue &amp; batch plan</h3>
                 <span class="pill" id="ytQueueStatePill">Loading...</span>
               </div>
 
@@ -1473,25 +1722,25 @@
               <div id="ytQueueInstruction" class="banner info" style="margin-bottom: 10px;">Loading queue plan...</div>
 
               <div class="cta-row" style="margin: 0 0 10px 0;">
-                <button type="button" class="primary small" id="btnQueueDrainNow">Drain Next Batch Now</button>
-                <button type="button" class="small" id="btnQueueDryRun">Dry-Run Next Batch</button>
-                <button type="button" class="small" id="btnQueueTogglePause">Pause Queue</button>
+                <button type="button" class="primary small" id="btnQueueDrainNow">Drain next batch now</button>
+                <button type="button" class="small" id="btnQueueDryRun">Dry-run next batch</button>
+                <button type="button" class="small" id="btnQueueTogglePause">Pause queue</button>
                 <button type="button" class="small" id="btnQueueRefresh">Refresh</button>
-                <button type="button" class="small" id="btnQueueClearDone">Clear Completed</button>
-                <button type="button" class="small danger" id="btnQueueClearPending">Clear All Pending</button>
+                <button type="button" class="small" id="btnQueueClearDone">Clear completed</button>
+                <button type="button" class="small danger" id="btnQueueClearPending">Clear all pending</button>
               </div>
 
               <div style="display: flex; gap: 8px; align-items: center; margin-bottom: 10px; flex-wrap: wrap;">
                 <select id="ytEnqueueRunSelect" style="flex: 1; min-width: 220px;">
                   <option value="">Select a finished run to enqueue...</option>
                 </select>
-                <button type="button" class="small" id="btnQueueEnqueueRun">Add Run to Queue</button>
+                <button type="button" class="small" id="btnQueueEnqueueRun">Add run to queue</button>
               </div>
 
               <div id="ytFailedAlert" class="banner error hidden" style="margin-bottom: 10px;">
                 <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
                   <span id="ytFailedText"></span>
-                  <button type="button" class="small" id="btnQueueRetryFailed">Retry All Failed</button>
+                  <button type="button" class="small" id="btnQueueRetryFailed">Retry all failed</button>
                 </div>
               </div>
 
@@ -1500,7 +1749,7 @@
               <details class="yt-wizard hidden" id="ytLaunchdBox" style="margin-top: 10px; margin-bottom: 0;">
                 <summary>
                   <span>Auto-drain daily at 6:00 AM via macOS launchd (optional)</span>
-                  <span class="default-note">setup snippet</span>
+                  <span class="chevron" aria-hidden="true"></span>
                 </summary>
                 <div class="default-note">Run once in Terminal to automatically upload up to 6 queued Shorts every day:</div>
                 <pre class="mini-code">sed -i '' "s/USERNAME/$(whoami)/g" launchd/com.clippipeline.upload-queue.plist
@@ -1510,11 +1759,14 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
 
               <details class="yt-wizard" id="ytBatchHistoryDetails" style="margin-top: 10px; margin-bottom: 0;">
                 <summary>
-                  <span>Recent Upload Batches</span>
-                  <span class="default-note" id="ytBatchHistoryCount">0 batches</span>
+                  <span>Recent upload batches</span>
+                  <span style="display: inline-flex; align-items: center; gap: 8px;">
+                    <span class="default-note" id="ytBatchHistoryCount">0 batches</span>
+                    <span class="chevron" aria-hidden="true"></span>
+                  </span>
                 </summary>
                 <div class="cta-row" style="margin: 0 0 6px 0;">
-                  <button type="button" class="small danger" id="btnQueueClearHistory">Clear History</button>
+                  <button type="button" class="small danger" id="btnQueueClearHistory">Clear history</button>
                 </div>
                 <div id="ytBatchHistoryList" class="default-note">No batches executed yet.</div>
               </details>
@@ -1526,8 +1778,8 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
         <section class="card">
           <details class="drawer" id="advancedDrawer">
             <summary>
-              <span class="drawer-title">Advanced &amp; Recovery Options <span class="pill hidden" id="advCountPill">0 active</span></span>
-              <span class="default-note">toggle</span>
+              <span class="drawer-title">Advanced &amp; recovery <span class="pill hidden" id="advCountPill">0 active</span></span>
+              <span class="chevron" aria-hidden="true"></span>
             </summary>
 
             <div class="fields">
@@ -1542,7 +1794,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
                     <option value="check">check — environment &amp; LLM check</option>
                     <option value="status">status — print current run JSON</option>
                   </optgroup>
-                  <optgroup label="Pipeline Stages">
+                  <optgroup label="Pipeline stages">
                     <option value="find_vod">find_vod — pick creator &amp; VOD</option>
                     <option value="fetch">fetch — transcript, chat &amp; audio</option>
                     <option value="pick">pick — rank &amp; trim moments + titles</option>
@@ -1554,7 +1806,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
                     <option value="upload">upload — upload clips to YouTube Shorts</option>
                     <option value="upload_queue">upload_queue — drain next daily batch from queue</option>
                   </optgroup>
-                  <optgroup label="Maintenance &amp; Testing">
+                  <optgroup label="Maintenance &amp; testing">
                     <option value="retitle">retitle — redo titles/hooks/descriptions</option>
                     <option value="retrim">retrim — redo cuts &amp; titles</option>
                     <option value="render_example">render_example — render clips JSON file</option>
@@ -1580,7 +1832,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
               <div class="toggles">
                 <div class="toggle-row" id="wrap-new">
                   <div class="toggle-top">
-                    <label class="toggle-label"><input type="checkbox" id="f-new" /> New Run <span class="flag-tag">--new</span></label>
+                    <label class="toggle-label"><input type="checkbox" id="f-new" /> New run <span class="flag-tag">--new</span></label>
                     <span class="custom-pill">Custom</span>
                   </div>
                   <div class="default-note">Default: <code>off</code></div>
@@ -1626,7 +1878,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
 
               <div class="field span-2" id="wrap-vod">
                 <div class="field-head">
-                  <label class="field-label" for="f-vod">VOD Override <span class="flag-tag">--vod</span></label>
+                  <label class="field-label" for="f-vod">VOD override <span class="flag-tag">--vod</span></label>
                   <span class="custom-pill">Custom</span>
                 </div>
                 <input type="text" id="f-vod" class="mono-input" placeholder="YouTube video ID or URL (overrides Route tab if set)" />
@@ -1654,7 +1906,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
 
               <div class="field span-2" id="wrap-clip-mode">
                 <div class="field-head">
-                  <label class="field-label">Advanced Clip Count <span class="flag-tag">--clips / --clips-per-hour</span></label>
+                  <label class="field-label">Advanced clip count <span class="flag-tag">--clips / --clips-per-hour</span></label>
                   <span class="custom-pill">Custom</span>
                 </div>
                 <div class="segmented">
@@ -1667,7 +1919,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
 
               <div class="field hidden" id="wrap-clips">
                 <div class="field-head">
-                  <label class="field-label" for="f-clips">Fixed Count <span class="flag-tag">--clips</span></label>
+                  <label class="field-label" for="f-clips">Fixed count <span class="flag-tag">--clips</span></label>
                   <span class="custom-pill">Custom</span>
                 </div>
                 <input type="number" id="f-clips" min="1" step="1" placeholder="6" />
@@ -1675,7 +1927,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
 
               <div class="field hidden" id="wrap-clips-per-hour">
                 <div class="field-head">
-                  <label class="field-label" for="f-clips-per-hour">Clips Per Hour <span class="flag-tag">--clips-per-hour</span></label>
+                  <label class="field-label" for="f-clips-per-hour">Clips per hour <span class="flag-tag">--clips-per-hour</span></label>
                   <span class="custom-pill">Custom</span>
                 </div>
                 <input type="number" id="f-clips-per-hour" min="1" step="1" placeholder="2 (CLI flag default)" />
@@ -1699,7 +1951,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
 
               <div class="field" id="wrap-max-age-days">
                 <div class="field-head">
-                  <label class="field-label" for="f-max-age-days">Max VOD Age (days) <span class="flag-tag">--max-age-days</span></label>
+                  <label class="field-label" for="f-max-age-days">Max VOD age (days) <span class="flag-tag">--max-age-days</span></label>
                   <span class="custom-pill">Custom</span>
                 </div>
                 <input type="number" id="f-max-age-days" min="0" step="1" placeholder="No limit" />
@@ -1708,7 +1960,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
 
               <div class="field" id="wrap-min-minutes">
                 <div class="field-head">
-                  <label class="field-label" for="f-min-minutes">Min VOD Minutes <span class="flag-tag">--min-minutes</span></label>
+                  <label class="field-label" for="f-min-minutes">Min VOD minutes <span class="flag-tag">--min-minutes</span></label>
                   <span class="custom-pill">Custom</span>
                 </div>
                 <input type="number" id="f-min-minutes" min="0" step="any" placeholder="60" />
@@ -1717,7 +1969,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
 
               <div class="toggle-row" id="wrap-any-length" style="align-self: stretch; justify-content: center;">
                 <div class="toggle-top">
-                  <label class="toggle-label"><input type="checkbox" id="f-any-length" /> Any Length <span class="flag-tag">--any-length</span></label>
+                  <label class="toggle-label"><input type="checkbox" id="f-any-length" /> Any length <span class="flag-tag">--any-length</span></label>
                   <span class="custom-pill">Custom</span>
                 </div>
                 <div class="default-note">Ignore <code>min_vod_s</code> when searching</div>
@@ -1726,7 +1978,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
               <div class="field span-2" id="wrap-file">
                 <div class="field-head">
                   <label class="field-label" for="f-file">
-                    Clips JSON File <span class="flag-tag">file</span>
+                    Clips JSON file <span class="flag-tag">file</span>
                     <span id="fileReqBadge" class="req-badge hidden">Required for render_example</span>
                   </label>
                   <span class="custom-pill">Custom</span>
@@ -1737,7 +1989,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
 
               <div class="field" id="wrap-sections">
                 <div class="field-head">
-                  <label class="field-label" for="f-sections">Sections Dir <span class="flag-tag">--sections</span></label>
+                  <label class="field-label" for="f-sections">Sections dir <span class="flag-tag">--sections</span></label>
                   <span class="custom-pill">Custom</span>
                 </div>
                 <input type="text" id="f-sections" class="mono-input" placeholder="Folder with .mkv sections" />
@@ -1745,7 +1997,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
 
               <div class="field" id="wrap-only">
                 <div class="field-head">
-                  <label class="field-label" for="f-only">Only Clips <span class="flag-tag">--only</span></label>
+                  <label class="field-label" for="f-only">Only clips <span class="flag-tag">--only</span></label>
                   <span class="custom-pill">Custom</span>
                 </div>
                 <input type="text" id="f-only" class="mono-input" placeholder="e.g. 01,05" />
@@ -1753,7 +2005,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
 
               <div class="field span-2" id="wrap-output-root">
                 <div class="field-head">
-                  <label class="field-label" for="f-output-root">Output Root <span class="flag-tag">--output-root</span></label>
+                  <label class="field-label" for="f-output-root">Output root <span class="flag-tag">--output-root</span></label>
                   <span class="custom-pill">Custom</span>
                 </div>
                 <input type="text" id="f-output-root" class="mono-input" placeholder="~/Documents/Clips" />
@@ -1762,12 +2014,12 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
 
               <div class="field span-2" id="wrap-config">
                 <div class="field-head">
-                  <label class="field-label" for="f-config">Config File <span class="flag-tag">--config</span></label>
+                  <label class="field-label" for="f-config">Config file <span class="flag-tag">--config</span></label>
                   <span class="custom-pill">Custom</span>
                 </div>
                 <div class="input-row">
                   <input type="text" id="f-config" class="mono-input" placeholder="config.json" />
-                  <button type="button" id="btnReloadConfig">Reload Defaults</button>
+                  <button type="button" id="btnReloadConfig">Reload defaults</button>
                 </div>
               </div>
 
@@ -1791,7 +2043,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
             </div>
 
             <div class="cta-row">
-              <button type="button" id="btnRunAdvanced">Run Advanced Command</button>
+              <button type="button" id="btnRunAdvanced">Run advanced command</button>
             </div>
           </details>
         </section>
@@ -1801,20 +2053,20 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
       <div class="col right-col">
         <section class="card">
           <div class="card-header">
-            <h2 class="card-title">Command Preview</h2>
+            <h2 class="card-title">Command preview</h2>
           </div>
           <pre class="cmd-box" id="cmdPreview">bin/run.sh all --manual --clips 6</pre>
           <div id="previewError" class="banner error hidden"></div>
           <div id="previewWarnings" class="banner warn hidden"></div>
           <div class="run-actions">
             <button type="button" class="danger" id="btnStop" disabled>Stop</button>
-            <button type="button" id="btnCopy">Copy Command</button>
+            <button type="button" id="btnCopy">Copy command</button>
           </div>
         </section>
 
         <section class="card">
           <div class="card-header" style="margin-bottom: 8px;">
-            <h2 class="card-title">Live Output</h2>
+            <h2 class="card-title">Live output</h2>
           </div>
           <div class="console-meta">
             <div class="console-left">
@@ -1833,8 +2085,8 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
         <section class="card">
           <details class="drawer" id="defaultsDrawer">
             <summary>
-              <span class="drawer-title">Loaded config.json Defaults</span>
-              <span class="default-note">toggle</span>
+              <span class="drawer-title">Config defaults</span>
+              <span class="chevron" aria-hidden="true"></span>
             </summary>
             <div class="kv-grid" id="defaultsTable">
               <div class="kv-k">Status</div><div class="kv-v">Loading...</div>
@@ -2582,7 +2834,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
           } else {
             avatar.classList.add("hidden");
           }
-          btnConnect.textContent = "Reconnect Account";
+          btnConnect.textContent = "Reconnect account";
           btnConnect.disabled = false;
           btnDisconnect.classList.remove("hidden");
           setupDetails.open = false;
@@ -2598,8 +2850,8 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
             headerText.textContent = st.error ? "YouTube: action needed" : "YouTube: sign in";
             info.textContent = st.error
               ? "OAuth credentials saved, but verification failed. Reconnect your Google account."
-              : "OAuth credentials saved. Click Connect Channel (OAuth) to sign in with Google.";
-            btnConnect.textContent = "Connect Channel (OAuth)";
+              : "OAuth credentials saved. Click Connect channel (OAuth) to sign in with Google.";
+            btnConnect.textContent = "Connect channel (OAuth)";
             btnConnect.disabled = false;
             setupDetails.open = Boolean(st.error);
           } else {
@@ -2607,7 +2859,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
             pill.className = "pill";
             headerText.textContent = "YouTube: not set up";
             info.textContent = "Not connected. Save Google Cloud Desktop OAuth credentials below to enable Shorts uploads.";
-            btnConnect.textContent = "Connect Channel (OAuth)";
+            btnConnect.textContent = "Connect channel (OAuth)";
             btnConnect.disabled = true;
             setupDetails.open = true;
           }
@@ -2753,19 +3005,19 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
         if (q.paused) {
           statePill.textContent = "Paused";
           statePill.className = "pill warn";
-          btnTogglePause.textContent = "Resume Queue";
+          btnTogglePause.textContent = "Resume queue";
         } else if (rem === 0 && pending > 0) {
-          statePill.textContent = "Quota Full";
+          statePill.textContent = "Quota full";
           statePill.className = "pill warn";
-          btnTogglePause.textContent = "Pause Queue";
+          btnTogglePause.textContent = "Pause queue";
         } else if (pending > 0) {
           statePill.textContent = `${pending} pending`;
           statePill.className = "pill accent";
-          btnTogglePause.textContent = "Pause Queue";
+          btnTogglePause.textContent = "Pause queue";
         } else {
           statePill.textContent = "Empty";
           statePill.className = "pill";
-          btnTogglePause.textContent = "Pause Queue";
+          btnTogglePause.textContent = "Pause queue";
         }
 
         instr.textContent = q.instruction || "";
@@ -2788,10 +3040,10 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
             const batchIds = (b.items || []).map((x) => x.id);
             const batchIdsJson = escapeHtml(JSON.stringify(batchIds));
             const moveBtn = b.batch_number > 1
-              ? `<button type="button" data-bact="prioritize_batch" data-bids="${batchIdsJson}" title="Move this entire batch to the front of the queue">Move to Next</button>`
+              ? `<button type="button" data-bact="prioritize_batch" data-bids="${batchIdsJson}" title="Move this entire batch to the front of the queue">Move to next</button>`
               : "";
             const itemsHtml = (b.items || []).map((it) => {
-              const miss = it.file_exists ? "" : ' <span style="color:#fca5a5;">[file missing]</span>';
+              const miss = it.file_exists ? "" : '<span class="missing-tag">file missing</span>';
               const prio = it.priority > 0 ? ` · prio ${it.priority}` : "";
               return `
                 <div class="queue-item">
@@ -2814,8 +3066,8 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
                   <div class="batch-actions">
                     <span class="pill ${b.can_run_now ? "accent" : ""}">${b.count} clip(s)</span>
                     ${moveBtn}
-                    <button type="button" data-bact="skip_batch" data-bids="${batchIdsJson}">Skip Batch</button>
-                    <button type="button" class="danger" data-bact="delete_batch" data-bids="${batchIdsJson}">Delete Batch</button>
+                    <button type="button" data-bact="skip_batch" data-bids="${batchIdsJson}">Skip batch</button>
+                    <button type="button" class="danger" data-bact="delete_batch" data-bids="${batchIdsJson}">Delete batch</button>
                   </div>
                 </div>
                 ${itemsHtml}
@@ -2861,7 +3113,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
         } else {
           histList.innerHTML = batches.map((b) => {
             const qFlag = b.quota_hit ? " · quota hit" : "";
-            return `<div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:4px 0; border-top:1px solid rgba(255,255,255,0.05); font-family:var(--mono); font-size:11px;">` +
+            return `<div class="history-row">` +
               `<span>${escapeHtml(b.batch_id)} — ${b.uploaded_count || 0}/${b.planned_count || 0} uploaded${b.failed_count ? `, ${b.failed_count} failed` : ""}${qFlag}</span>` +
               `<button type="button" class="small danger" data-hdel="${escapeHtml(b.batch_id)}" style="padding:1px 6px; font-size:10.5px;">Delete</button>` +
               `</div>`;
@@ -2996,8 +3248,8 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
 
         card.innerHTML = `
           <div class="result-title">
-            <span>RESULT Summary</span>
-            <span>${ok ? "OK" : "FAILED"}</span>
+            <span>Result summary</span>
+            <span>${ok ? "Passed" : "Failed"}</span>
           </div>
           <div class="kv-grid">${kvHtml || '<div class="kv-k">ok</div><div class="kv-v">' + ok + "</div>"}</div>
         `;
@@ -3233,10 +3485,10 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
         try {
           await navigator.clipboard.writeText($("cmdPreview").textContent);
           btn.textContent = "Copied!";
-          setTimeout(() => { btn.textContent = "Copy Command"; }, 1200);
+          setTimeout(() => { btn.textContent = "Copy command"; }, 1200);
         } catch {
           btn.textContent = "Copy failed";
-          setTimeout(() => { btn.textContent = "Copy Command"; }, 1200);
+          setTimeout(() => { btn.textContent = "Copy command"; }, 1200);
         }
       });
       $("btnReloadConfig").addEventListener("click", () => {
@@ -3316,9 +3568,9 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
           }
           $("yt-secrets-json").value = "";
           $("yt-client-secret").value = "";
-          $("ytCredsSavedNote").textContent = "Credentials saved! Now click Connect Channel (OAuth).";
+          $("ytCredsSavedNote").textContent = "Credentials saved! Now click Connect channel (OAuth).";
           renderYouTubeStatus(data);
-          showYtMessage("Credentials saved. Click Connect Channel (OAuth).", false);
+          showYtMessage("Credentials saved. Click Connect channel (OAuth).", false);
         } catch (e) {
           showYtMessage(String(e), true);
         }
@@ -3352,7 +3604,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
             }, 600);
           } else {
             const fb = $("ytAuthFallback");
-            fb.innerHTML = `Popup blocked. <a href="${escapeHtml(data.auth_url)}" target="_blank" rel="noopener noreferrer" style="color:#fff;text-decoration:underline;">Click here to sign in with Google</a>, then click Verify Status.`;
+            fb.innerHTML = `Popup blocked. <a href="${escapeHtml(data.auth_url)}" target="_blank" rel="noopener noreferrer" class="inline-link">Click here to sign in with Google</a>, then click Verify status.`;
             fb.classList.remove("hidden");
           }
         } catch (e) {
@@ -3534,7 +3786,23 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
         }
       });
 
+      // Theme toggle
+      function syncThemeUI() {
+        const isDark = document.documentElement.dataset.theme === "dark";
+        $("themeIconSun").classList.toggle("hidden", !isDark);
+        $("themeIconMoon").classList.toggle("hidden", isDark);
+        $("themeToggleLabel").textContent = isDark ? "Light" : "Dark";
+      }
+
+      $("btnThemeToggle").addEventListener("click", () => {
+        const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+        document.documentElement.dataset.theme = next;
+        try { localStorage.setItem("clipper_theme", next); } catch {}
+        syncThemeUI();
+      });
+
       // Init
+      syncThemeUI();
       (async () => {
         await loadMeta("");
         loadYouTubeStatus(true);
