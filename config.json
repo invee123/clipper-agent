@@ -214,6 +214,7 @@
     "enabled": false,
     "client_secrets_path": "state/youtube_client_secret.json",
     "token_path": "state/youtube_token.json",
+    "queue_path": "state/upload_queue.json",
     "privacy_status": "private",
     "category_id": "20",
     "made_for_kids": false,
@@ -224,7 +225,14 @@
     "notify_subscribers": true,
     "default_language": "en",
     "max_uploads_per_run": 6,
-    "_youtube_note": "Direct YouTube Shorts upload via YouTube Data API v3. Unverified Google Cloud OAuth apps upload as private drafts regardless of privacy_status. Free API quota is 10,000 units/day (~6 uploads/day at 1,600 units each)."
+    "auto_enqueue": true,
+    "auto_drain_on_all": true,
+    "daily_upload_limit": 6,
+    "queue_order": "round_robin",
+    "managed_storage": true,
+    "auto_cleanup_after_upload": true,
+    "delete_files_on_remove": true,
+    "_youtube_note": "Direct YouTube Shorts upload via YouTube Data API v3. Unverified Google Cloud OAuth apps upload as private drafts regardless of privacy_status. Free API quota is 10,000 units/day (~6 uploads/day at 1,600 units each, resetting midnight PT). managed_storage stages clips inside state/queued_clips/ instead of ~/Documents/Clips, and auto_cleanup_after_upload deletes local MP4s + heavy work folders once uploaded."
   },
   "_clip_length_note": "2026-11-19: clips are 12-45 s, whatever the story needs. Each pick gets a trim pass (word-level timestamps) that starts at the setup and ends after the reaction, then cuts snap to speech pauses.",
   "_llm_note": "The pipeline calls llama-swap (llama.cpp) at llm.base_url, model swift-1.5-qwen3.8-27b (vision). Models load on demand; the first request may take tens of seconds. Stay within 65K context (max_prompt_tokens + max_tokens). Do not load other big models during a run. timeout_s covers that first load. ensure_server checks GET /v1/models; unload_others, if true, unloads other llama-swap models before a judgment stage."

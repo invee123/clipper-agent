@@ -116,9 +116,10 @@ while the box does TheBurntPeanut. After that, the two stay on opposite creators
 | path | what it is |
 |---|---|
 | `config.json` | every setting: output folder, topic, keywords, hashtags, creators, counts, yt-dlp, llama-swap, Whisper |
-| `bin/run_daily.py` | the pipeline (stages and the `check`/`status`/`yt_auth`/`yt_status`/`render_example` commands) |
+| `bin/run_daily.py` | the pipeline (stages and the `check`/`status`/`yt_auth`/`yt_status`/`upload_queue`/`queue_status`/`enqueue`/`render_example` commands) |
 | `bin/youtube_upload.py` | YouTube Data API v3 OAuth 2.0 (PKCE) & resumable Shorts uploader |
-| `bin/gui.py`, `bin/gui.html`, `bin/gui.sh` | local web GUI for running the pipeline and setting up YouTube OAuth |
+| `bin/youtube_queue.py` | persistent upload queue, Pacific-Time quota tracker, and multi-day batch planner |
+| `bin/gui.py`, `bin/gui.html`, `bin/gui.sh` | local web GUI for running the pipeline, YouTube OAuth, and Queue & Batch Manager |
 | `bin/signals.py` | live-chat velocity, audio-energy spikes, hotspot windowing, silence jump-cutting, and `smart` motion/face tracking |
 | `bin/render.py` | cut, dead-air tightening, captions (.ass), audio mastering, punch-in zoom, layouts, encode |
 | `bin/llm.py` | llama-swap / llama.cpp client: strict JSON, retries, image input, `--mock-llm` |
@@ -150,7 +151,12 @@ at slightly lower quality per MB.
 2. **Connect in the GUI (recommended) or CLI:**
    - Start the GUI with `bin/gui.sh`, expand **5. YouTube Shorts Direct Upload**, load/paste your `client_secret_*.json`, click **Save OAuth Credentials**, then click **Connect YouTube Account**. The topbar pill shows live channel connection status.
    - Or save the file to `state/youtube_client_secret.json` and run `venv/bin/python bin/run_daily.py yt_auth` (check anytime with `yt_status`).
-3. **Upload clips:**
-   - Upload an existing run: `bin/run.sh upload --run <run_id>` (preview first with `--upload-dry-run`, or filter with `--only 01,02`).
+3. **Upload clips, managed storage & multi-day batch queue:**
+   - With `youtube.managed_storage: true` (default), delivered clips are staged internally in `state/queued_clips/` and auto-enqueued in `state/upload_queue.json` instead of cluttering `~/Documents/Clips/` in Finder (disable `managed_storage` or pass `--output-root` if you want local Finder exports).
+   - With `youtube.auto_cleanup_after_upload: true` and `delete_files_on_remove: true` (defaults), uploaded or deleted clips automatically remove their local MP4s and clean up heavy `work/<run>/` folders once every clip from a run is finished.
+   - Because the free YouTube Data API quota is 10,000 units/day (~6 uploads/day at 1,600 units each, resetting at midnight Pacific Time), you can generate as many clips/runs as you want and drain up to `daily_upload_limit` (default `6`) per day across `round_robin` (alternating creators/runs) or `fifo` batches.
+   - Check the multi-day batch forecast & quota countdown: `venv/bin/python bin/run_daily.py queue_status` (or open **Upload Queue & Batch Plan** in `bin/gui.sh`).
+   - Drain today's available batch manually: `bin/run.sh upload_queue` (preview first with `--upload-dry-run`), or upload one run with `bin/run.sh upload --run <run_id>`.
    - Auto-upload on `bin/run.sh all`: set `"youtube": {"enabled": true}` in `config.json` (or toggle it in the GUI and click **Save Defaults to config.json**), or pass `--upload` / `--no-upload` per run.
-   - **Notes:** Unverified Google Cloud OAuth apps upload as `private` drafts in YouTube Studio until verified by Google. Default YouTube Data API quota is 10,000 units/day (~6 uploads/day at 1,600 units each).
+   - Optional daily auto-drain via macOS `launchd`: copy `launchd/com.clippipeline.upload-queue.plist` (runs `bin/run.sh upload_queue` daily at 6:00 AM local time).
+   - **Notes:** Unverified Google Cloud OAuth apps upload as `private` drafts in YouTube Studio until verified by Google.

@@ -982,6 +982,138 @@
     .yt-links a:hover {
       text-decoration: underline;
     }
+
+    /* Queue & Batch Plan UI */
+    .quota-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+
+    .quota-bar {
+      height: 8px;
+      width: 100%;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+
+    .quota-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--accent);
+      transition: width 0.2s ease;
+    }
+
+    .quota-fill.full {
+      background: var(--warning);
+    }
+
+    .batch-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 10px;
+    }
+
+    .batch-card {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 11px;
+    }
+
+    .batch-card.ready {
+      border-color: rgba(79, 140, 255, 0.45);
+    }
+
+    .batch-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 650;
+      margin-bottom: 6px;
+      flex-wrap: wrap;
+    }
+
+    .batch-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+
+    .batch-actions button {
+      padding: 2px 7px;
+      font-size: 11px;
+    }
+
+    .backlog-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .queue-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 5px 0;
+      border-top: 1px solid rgba(255, 255, 255, 0.05);
+      font-size: 12px;
+    }
+
+    .queue-item-main {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .queue-item-title {
+      font-weight: 550;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .queue-item-meta {
+      font-size: 11px;
+      color: var(--muted);
+      font-family: var(--mono);
+    }
+
+    .queue-item-actions {
+      display: flex;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    .queue-item-actions button {
+      padding: 2px 7px;
+      font-size: 11px;
+    }
+
+    pre.mini-code {
+      margin: 6px 0 0 0;
+      background: #0a0c10;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 9px;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: #cbd5e1;
+      overflow-x: auto;
+      white-space: pre;
+    }
   </style>
 </head>
 <body>
@@ -994,6 +1126,10 @@
           <button type="button" class="yt-pill-btn" id="ytHeaderPill" title="Open YouTube Shorts OAuth &amp; status">
             <span class="dot"></span>
             <span id="ytHeaderText">YouTube: checking...</span>
+          </button>
+          <button type="button" class="yt-pill-btn hidden" id="ytQueueHeaderPill" title="Open YouTube Upload Queue &amp; Batch Plan">
+            <span class="dot"></span>
+            <span id="ytQueueHeaderText">Queue: 0 pending</span>
           </button>
         </div>
         <div class="subtitle">Local clipping studio for <code>bin/run_daily.py</code></div>
@@ -1015,6 +1151,13 @@
           <div class="route-tabs" role="tablist">
             <button type="button" class="route-tab active" id="tabUrl" data-route="url">From URL</button>
             <button type="button" class="route-tab" id="tabDescribe" data-route="describe">Describe (AI)</button>
+          </div>
+
+          <div id="pendingBacklogBanner" class="banner warn hidden" style="margin-bottom: 12px;">
+            <div class="backlog-row">
+              <span id="pendingBacklogText"></span>
+              <button type="button" class="small" id="btnJumpToQueueFromWarn">Manage Queue</button>
+            </div>
           </div>
 
           <!-- ROUTE 1: FROM URL -->
@@ -1275,6 +1418,17 @@
                   <input type="number" id="f-yt-cfg-spacing" min="0" step="any" placeholder="0" />
                 </div>
                 <div class="field">
+                  <label class="field-label" for="f-yt-cfg-daily-limit">Daily Upload Limit</label>
+                  <input type="number" id="f-yt-cfg-daily-limit" min="1" step="1" placeholder="6" />
+                </div>
+                <div class="field">
+                  <label class="field-label" for="f-yt-cfg-queue-order">Queue Order</label>
+                  <select id="f-yt-cfg-queue-order">
+                    <option value="round_robin">round_robin — alternate creators/runs</option>
+                    <option value="fifo">fifo — oldest queued first</option>
+                  </select>
+                </div>
+                <div class="field">
                   <label class="field-label" for="f-yt-cfg-category">Category</label>
                   <select id="f-yt-cfg-category">
                     <option value="20">20 — Gaming</option>
@@ -1286,6 +1440,11 @@
                   </select>
                 </div>
                 <div class="field" style="justify-content: flex-end; gap: 6px;">
+                  <label class="toggle-label"><input type="checkbox" id="f-yt-cfg-auto-enqueue" checked /> Auto-enqueue delivered clips</label>
+                  <label class="toggle-label"><input type="checkbox" id="f-yt-cfg-auto-drain" checked /> Auto-drain queue during <code>all</code></label>
+                  <label class="toggle-label"><input type="checkbox" id="f-yt-cfg-managed-storage" checked /> App-managed storage (skip Finder folder)</label>
+                  <label class="toggle-label"><input type="checkbox" id="f-yt-cfg-auto-cleanup" checked /> Auto-delete files after upload</label>
+                  <label class="toggle-label"><input type="checkbox" id="f-yt-cfg-delete-on-remove" checked /> Delete local MP4s when removing batches</label>
                   <label class="toggle-label"><input type="checkbox" id="f-yt-cfg-append-shorts" checked /> Append <code>#shorts</code> tag</label>
                   <label class="toggle-label"><input type="checkbox" id="f-yt-cfg-credit" /> Include source VOD link</label>
                   <label class="toggle-label"><input type="checkbox" id="f-yt-cfg-kids" /> Made for kids</label>
@@ -1297,6 +1456,68 @@
                 <button type="button" class="small" id="btnUploadDryRun">Dry-Run Upload Preview</button>
                 <span class="default-note" id="ytSettingsSavedNote"></span>
               </div>
+            </div>
+
+            <div class="sub-section" id="ytQueueSection">
+              <div class="card-header" style="margin-bottom: 8px;">
+                <h3 class="sub-heading" style="margin: 0;">Upload Queue &amp; Batch Plan</h3>
+                <span class="pill" id="ytQueueStatePill">Loading...</span>
+              </div>
+
+              <div class="quota-wrap">
+                <div class="quota-bar"><div class="quota-fill" id="ytQuotaFill"></div></div>
+                <div class="default-note" id="ytQuotaText">Checking daily Pacific-Time quota...</div>
+                <div class="default-note" id="ytStorageText"></div>
+              </div>
+
+              <div id="ytQueueInstruction" class="banner info" style="margin-bottom: 10px;">Loading queue plan...</div>
+
+              <div class="cta-row" style="margin: 0 0 10px 0;">
+                <button type="button" class="primary small" id="btnQueueDrainNow">Drain Next Batch Now</button>
+                <button type="button" class="small" id="btnQueueDryRun">Dry-Run Next Batch</button>
+                <button type="button" class="small" id="btnQueueTogglePause">Pause Queue</button>
+                <button type="button" class="small" id="btnQueueRefresh">Refresh</button>
+                <button type="button" class="small" id="btnQueueClearDone">Clear Completed</button>
+                <button type="button" class="small danger" id="btnQueueClearPending">Clear All Pending</button>
+              </div>
+
+              <div style="display: flex; gap: 8px; align-items: center; margin-bottom: 10px; flex-wrap: wrap;">
+                <select id="ytEnqueueRunSelect" style="flex: 1; min-width: 220px;">
+                  <option value="">Select a finished run to enqueue...</option>
+                </select>
+                <button type="button" class="small" id="btnQueueEnqueueRun">Add Run to Queue</button>
+              </div>
+
+              <div id="ytFailedAlert" class="banner error hidden" style="margin-bottom: 10px;">
+                <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+                  <span id="ytFailedText"></span>
+                  <button type="button" class="small" id="btnQueueRetryFailed">Retry All Failed</button>
+                </div>
+              </div>
+
+              <div id="ytBatchPlan" class="batch-list"></div>
+
+              <details class="yt-wizard hidden" id="ytLaunchdBox" style="margin-top: 10px; margin-bottom: 0;">
+                <summary>
+                  <span>Auto-drain daily at 6:00 AM via macOS launchd (optional)</span>
+                  <span class="default-note">setup snippet</span>
+                </summary>
+                <div class="default-note">Run once in Terminal to automatically upload up to 6 queued Shorts every day:</div>
+                <pre class="mini-code">sed -i '' "s/USERNAME/$(whoami)/g" launchd/com.clippipeline.upload-queue.plist
+cp launchd/com.clippipeline.upload-queue.plist ~/Library/LaunchAgents/
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-queue.plist</pre>
+              </details>
+
+              <details class="yt-wizard" id="ytBatchHistoryDetails" style="margin-top: 10px; margin-bottom: 0;">
+                <summary>
+                  <span>Recent Upload Batches</span>
+                  <span class="default-note" id="ytBatchHistoryCount">0 batches</span>
+                </summary>
+                <div class="cta-row" style="margin: 0 0 6px 0;">
+                  <button type="button" class="small danger" id="btnQueueClearHistory">Clear History</button>
+                </div>
+                <div id="ytBatchHistoryList" class="default-note">No batches executed yet.</div>
+              </details>
             </div>
           </details>
         </section>
@@ -1331,11 +1552,14 @@
                     <option value="qa">qa — vision &amp; spec QA checks</option>
                     <option value="deliver">deliver — export clips &amp; descriptions</option>
                     <option value="upload">upload — upload clips to YouTube Shorts</option>
+                    <option value="upload_queue">upload_queue — drain next daily batch from queue</option>
                   </optgroup>
                   <optgroup label="Maintenance &amp; Testing">
                     <option value="retitle">retitle — redo titles/hooks/descriptions</option>
                     <option value="retrim">retrim — redo cuts &amp; titles</option>
                     <option value="render_example">render_example — render clips JSON file</option>
+                    <option value="queue_status">queue_status — show queue, PT quota &amp; batch plan</option>
+                    <option value="enqueue">enqueue — add a run's clips to upload queue</option>
                     <option value="yt_auth">yt_auth — CLI YouTube OAuth flow</option>
                     <option value="yt_status">yt_status — print YouTube auth status</option>
                   </optgroup>
@@ -1624,6 +1848,7 @@
   <script>
     (() => {
       let META = null;
+      let YT_QUEUE = null;
       let activeRoute = "url"; // "url" | "describe"
       let resolvedState = null; // { intent, effective_clips, pick_reason, llm_used, llm_note, candidates }
       let selectedIdx = 0;
@@ -1897,6 +2122,13 @@
         if (p.output_root) args.push("--output-root", p.output_root);
 
         if (p.streamer && p.creator) warnings.push("--streamer overrides --creator.");
+
+        const bl = getBacklogStats();
+        if (isGenerationCommand(p) && bl.total > 0) {
+          warnings.push(
+            `Upload queue still has ${bl.total} un-uploaded clip(s) across ${bl.batches} batch(es). Upload or delete remaining batches before generating more.`
+          );
+        }
 
         const prefix = p.use_wrapper ? "bin/run.sh" : "venv/bin/python bin/run_daily.py";
         const displayCmd = prefix + " " + args.map(shQuote).join(" ");
@@ -2179,16 +2411,30 @@
 
         const rList = $("runs-list");
         rList.innerHTML = "";
+        const qSel = $("ytEnqueueRunSelect");
+        const prevQSel = qSel.value;
+        qSel.innerHTML = '<option value="">Select a finished run to enqueue...</option>';
         (meta.runs || []).forEach((r) => {
           const o = document.createElement("option");
           o.value = r.run_id;
           const parts = [];
           if (r.creator) parts.push(r.creator);
           parts.push(`${(r.stages_done || []).length}/${r.total_stages} stages`);
+          if (r.uploaded_count) parts.push(`${r.uploaded_count} uploaded`);
           if (r.manual) parts.push("manual");
           o.label = parts.join(" · ");
           rList.appendChild(o);
+
+          if ((r.rendered_count || 0) > 0) {
+            const qo = document.createElement("option");
+            qo.value = r.run_id;
+            qo.textContent = `${r.run_id} (${r.creator || "custom"} · ${r.rendered_count} rendered, ${r.uploaded_count || 0} uploaded)`;
+            qSel.appendChild(qo);
+          }
         });
+        if ([...qSel.options].some((o) => o.value === prevQSel)) {
+          qSel.value = prevQSel;
+        }
 
         const tChips = $("topicChips");
         tChips.innerHTML = "";
@@ -2257,6 +2503,7 @@
           ["Max VOD age", d.max_vod_age_days != null ? `${d.max_vod_age_days} days` : "none"],
           ["LLM model", `${d.llm_model || "—"} @ ${d.llm_base_url || "—"}`],
           ["YouTube upload", `${ytCfg.enabled ? "enabled" : "disabled"} (${ytCfg.privacy_status || "private"})`],
+          ["YouTube storage", `${ytCfg.managed_storage !== false ? "app-managed (internal)" : "Finder output_root"} · auto-cleanup: ${ytCfg.auto_cleanup_after_upload !== false ? "on" : "off"}`],
         ];
         $("defaultsTable").innerHTML = rows
           .map(([k, v]) => `<div class="kv-k">${escapeHtml(k)}</div><div class="kv-v">${escapeHtml(v)}</div>`)
@@ -2392,12 +2639,293 @@
           $("f-yt-cfg-enabled").checked = Boolean(s.enabled);
           $("f-yt-cfg-privacy").value = s.privacy_status || "private";
           $("f-yt-cfg-spacing").value = s.schedule_spacing_hours ?? 0;
+          $("f-yt-cfg-daily-limit").value = s.daily_upload_limit ?? 6;
+          if ([...$("f-yt-cfg-queue-order").options].some((o) => o.value === String(s.queue_order))) {
+            $("f-yt-cfg-queue-order").value = String(s.queue_order);
+          }
           if ([...$("f-yt-cfg-category").options].some((o) => o.value === String(s.category_id))) {
             $("f-yt-cfg-category").value = String(s.category_id);
           }
+          $("f-yt-cfg-auto-enqueue").checked = s.auto_enqueue !== false;
+          $("f-yt-cfg-auto-drain").checked = s.auto_drain_on_all !== false;
+          $("f-yt-cfg-managed-storage").checked = s.managed_storage !== false;
+          $("f-yt-cfg-auto-cleanup").checked = s.auto_cleanup_after_upload !== false;
+          $("f-yt-cfg-delete-on-remove").checked = s.delete_files_on_remove !== false;
           $("f-yt-cfg-append-shorts").checked = s.append_shorts_hashtag !== false;
           $("f-yt-cfg-credit").checked = Boolean(s.include_source_credit);
           $("f-yt-cfg-kids").checked = Boolean(s.made_for_kids);
+        }
+      }
+
+      function isGenerationCommand(p) {
+        const cmd = (p && p.cmd) || "all";
+        return ["all", "find_vod", "fetch", "pick", "download", "render", "deliver"].includes(cmd);
+      }
+
+      function getBacklogStats() {
+        const counts = (YT_QUEUE && YT_QUEUE.counts) || {};
+        const pending = counts.pending || 0;
+        const failed = counts.failed || 0;
+        const plan = (YT_QUEUE && Array.isArray(YT_QUEUE.plan)) ? YT_QUEUE.plan : [];
+        const qu = (YT_QUEUE && YT_QUEUE.quota) || {};
+        return {
+          pending,
+          failed,
+          total: pending + failed,
+          batches: plan.length,
+          remaining_today: qu.remaining_today ?? 0,
+          daily_limit: qu.daily_limit ?? 6,
+          human_until_reset: qu.human_until_reset || "",
+        };
+      }
+
+      function updateBacklogWarning() {
+        const banner = $("pendingBacklogBanner");
+        const txt = $("pendingBacklogText");
+        const bl = getBacklogStats();
+        if (bl.total <= 0) {
+          banner.classList.add("hidden");
+          return;
+        }
+        const failPart = bl.failed > 0 ? ` (including ${bl.failed} failed)` : "";
+        const batchPart = bl.batches > 0 ? ` across ${bl.batches} batch(es)` : "";
+        txt.textContent =
+          `Upload queue still has ${bl.total} un-uploaded clip(s)${failPart}${batchPart} ` +
+          `(${bl.remaining_today}/${bl.daily_limit} slots left today). Upload or delete remaining batches before generating more clips.`;
+        banner.classList.remove("hidden");
+      }
+
+      function renderYouTubeQueue(q) {
+        YT_QUEUE = (q && q.ok) ? q : null;
+        const hdrPill = $("ytQueueHeaderPill");
+        const hdrText = $("ytQueueHeaderText");
+        const statePill = $("ytQueueStatePill");
+        const fill = $("ytQuotaFill");
+        const qText = $("ytQuotaText");
+        const instr = $("ytQueueInstruction");
+        const btnTogglePause = $("btnQueueTogglePause");
+        const btnDrain = $("btnQueueDrainNow");
+        const btnClearPending = $("btnQueueClearPending");
+        const btnClearHistory = $("btnQueueClearHistory");
+        const failedAlert = $("ytFailedAlert");
+        const batchPlan = $("ytBatchPlan");
+        const launchdBox = $("ytLaunchdBox");
+        const histCount = $("ytBatchHistoryCount");
+        const histList = $("ytBatchHistoryList");
+
+        if (!q || !q.ok) {
+          statePill.textContent = "Error";
+          statePill.className = "pill err";
+          updateBacklogWarning();
+          syncUIState();
+          return;
+        }
+
+        const qu = q.quota || {};
+        const counts = q.counts || {};
+        const pending = counts.pending || 0;
+        const failed = counts.failed || 0;
+        const limit = Math.max(1, qu.daily_limit || 6);
+        const used = qu.used_today || 0;
+        const rem = qu.remaining_today ?? Math.max(0, limit - used);
+        const pct = Math.min(100, Math.round((used / limit) * 100));
+
+        fill.style.width = `${pct}%`;
+        fill.className = `quota-fill${rem === 0 ? " full" : ""}`;
+        qText.textContent = `Today (${qu.pt_date || ""} PT): ${used}/${limit} uploaded · ${rem} slot(s) remaining · resets in ${qu.human_until_reset || "—"} (00:00 PT)`;
+
+        const stg = q.storage || {};
+        const modeTxt = stg.managed_storage !== false ? "App-managed storage" : "Finder export + queue";
+        const cleanTxt = stg.auto_cleanup_after_upload !== false ? "on" : "off";
+        $("ytStorageText").textContent =
+          `${modeTxt}: ${stg.queued_files || 0} queued MP4(s) (${stg.human_queued || "0 B"}) · ` +
+          `work cache: ${stg.human_work || "0 B"} · auto-cleanup: ${cleanTxt}`;
+
+        hdrPill.className = "yt-pill-btn";
+        if (pending > 0 || failed > 0) {
+          hdrPill.classList.remove("hidden");
+          if (q.paused || rem === 0 || failed > 0) hdrPill.classList.add("warn");
+          hdrText.textContent = `Queue: ${pending} pending · ${rem}/${limit} left`;
+        } else {
+          hdrPill.classList.add("hidden");
+        }
+
+        if (q.paused) {
+          statePill.textContent = "Paused";
+          statePill.className = "pill warn";
+          btnTogglePause.textContent = "Resume Queue";
+        } else if (rem === 0 && pending > 0) {
+          statePill.textContent = "Quota Full";
+          statePill.className = "pill warn";
+          btnTogglePause.textContent = "Pause Queue";
+        } else if (pending > 0) {
+          statePill.textContent = `${pending} pending`;
+          statePill.className = "pill accent";
+          btnTogglePause.textContent = "Pause Queue";
+        } else {
+          statePill.textContent = "Empty";
+          statePill.className = "pill";
+          btnTogglePause.textContent = "Pause Queue";
+        }
+
+        instr.textContent = q.instruction || "";
+        instr.className = `banner ${rem === 0 && pending > 0 ? "warn" : "info"}`;
+        btnDrain.disabled = isRunning || pending === 0 || rem === 0 || q.paused;
+        btnClearPending.disabled = (pending + failed) === 0;
+
+        if (failed > 0) {
+          failedAlert.classList.remove("hidden");
+          $("ytFailedText").textContent = `${failed} queued clip(s) failed to upload.`;
+        } else {
+          failedAlert.classList.add("hidden");
+        }
+
+        const plan = Array.isArray(q.plan) ? q.plan : [];
+        if (!plan.length) {
+          batchPlan.innerHTML = '<div class="default-note">No clips queued. Delivered runs are added automatically when auto-enqueue is on, or pick a run above.</div>';
+        } else {
+          batchPlan.innerHTML = plan.map((b) => {
+            const batchIds = (b.items || []).map((x) => x.id);
+            const batchIdsJson = escapeHtml(JSON.stringify(batchIds));
+            const moveBtn = b.batch_number > 1
+              ? `<button type="button" data-bact="prioritize_batch" data-bids="${batchIdsJson}" title="Move this entire batch to the front of the queue">Move to Next</button>`
+              : "";
+            const itemsHtml = (b.items || []).map((it) => {
+              const miss = it.file_exists ? "" : ' <span style="color:#fca5a5;">[file missing]</span>';
+              const prio = it.priority > 0 ? ` · prio ${it.priority}` : "";
+              return `
+                <div class="queue-item">
+                  <div class="queue-item-main">
+                    <div class="queue-item-title">${escapeHtml(it.title)}${miss}</div>
+                    <div class="queue-item-meta">${escapeHtml(it.id)} · ${escapeHtml(it.creator || "custom")}${escapeHtml(prio)}</div>
+                  </div>
+                  <div class="queue-item-actions">
+                    <button type="button" data-qact="prioritize" data-qid="${escapeHtml(it.id)}" title="Move to front of queue">Top</button>
+                    <button type="button" data-qact="skip" data-qid="${escapeHtml(it.id)}">Skip</button>
+                    <button type="button" class="danger" data-qact="remove" data-qid="${escapeHtml(it.id)}">Remove</button>
+                  </div>
+                </div>
+              `;
+            }).join("");
+            return `
+              <div class="batch-card ${b.can_run_now ? "ready" : ""}">
+                <div class="batch-head">
+                  <span>${escapeHtml(b.label)}</span>
+                  <div class="batch-actions">
+                    <span class="pill ${b.can_run_now ? "accent" : ""}">${b.count} clip(s)</span>
+                    ${moveBtn}
+                    <button type="button" data-bact="skip_batch" data-bids="${batchIdsJson}">Skip Batch</button>
+                    <button type="button" class="danger" data-bact="delete_batch" data-bids="${batchIdsJson}">Delete Batch</button>
+                  </div>
+                </div>
+                ${itemsHtml}
+              </div>
+            `;
+          }).join("");
+          batchPlan.querySelectorAll("button[data-qact]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const act = btn.getAttribute("data-qact");
+              const qid = btn.getAttribute("data-qid");
+              if (act === "remove" && YT_QUEUE && YT_QUEUE.delete_files_on_remove !== false) {
+                if (!window.confirm(`Remove ${qid} from the queue and delete its local MP4 file?`)) return;
+              }
+              queueAction(act, { item_id: qid });
+            });
+          });
+          batchPlan.querySelectorAll("button[data-bact]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const act = btn.getAttribute("data-bact");
+              const ids = JSON.parse(btn.getAttribute("data-bids") || "[]");
+              const delFiles = !(YT_QUEUE && YT_QUEUE.delete_files_on_remove === false);
+              const fileNote = delFiles
+                ? "This will also delete the batch's local MP4 files from disk."
+                : "(Local MP4 files on disk are kept.)";
+              if (act === "delete_batch" && !window.confirm(`Delete all ${ids.length} clip(s) in this batch from the upload queue? ${fileNote}`)) {
+                return;
+              }
+              if (act === "skip_batch" && !window.confirm(`Mark all ${ids.length} clip(s) in this batch as skipped?`)) {
+                return;
+              }
+              queueAction(act, { item_ids: ids });
+            });
+          });
+        }
+
+        launchdBox.classList.toggle("hidden", Boolean(q.launchd_installed) || pending === 0);
+
+        const batches = Array.isArray(q.recent_batches) ? q.recent_batches : [];
+        histCount.textContent = `${batches.length} batch(es)`;
+        btnClearHistory.disabled = batches.length === 0;
+        if (!batches.length) {
+          histList.textContent = "No batches executed yet.";
+        } else {
+          histList.innerHTML = batches.map((b) => {
+            const qFlag = b.quota_hit ? " · quota hit" : "";
+            return `<div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:4px 0; border-top:1px solid rgba(255,255,255,0.05); font-family:var(--mono); font-size:11px;">` +
+              `<span>${escapeHtml(b.batch_id)} — ${b.uploaded_count || 0}/${b.planned_count || 0} uploaded${b.failed_count ? `, ${b.failed_count} failed` : ""}${qFlag}</span>` +
+              `<button type="button" class="small danger" data-hdel="${escapeHtml(b.batch_id)}" style="padding:1px 6px; font-size:10.5px;">Delete</button>` +
+              `</div>`;
+          }).join("");
+          histList.querySelectorAll("button[data-hdel]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const bid = btn.getAttribute("data-hdel");
+              if (!window.confirm(`Delete batch history record ${bid}? (Daily PT quota usage is preserved.)`)) return;
+              queueAction("delete_history_batch", { batch_id: bid });
+            });
+          });
+        }
+
+        updateBacklogWarning();
+        syncUIState();
+      }
+
+      async function loadYouTubeQueue() {
+        try {
+          const cfg = els.config.value.trim();
+          const qs = cfg ? `?config=${encodeURIComponent(cfg)}` : "";
+          const res = await fetch(`/api/youtube/queue${qs}`, { cache: "no-store" });
+          const data = await res.json();
+          renderYouTubeQueue(data);
+        } catch {
+          // ignore
+        }
+      }
+
+      function formatBytes(n) {
+        const b = Math.max(0, Number(n) || 0);
+        if (b < 1024) return `${b} B`;
+        if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+        if (b < 1024 * 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+        return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+      }
+
+      async function queueAction(action, opts = {}) {
+        try {
+          const payload = { config: els.config.value.trim(), action };
+          if (typeof opts === "string") {
+            payload.item_id = opts;
+          } else if (opts && typeof opts === "object") {
+            Object.assign(payload, opts);
+          }
+          const res = await fetch("/api/youtube/queue/action", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+          const data = await res.json();
+          if (!res.ok || !data.ok) {
+            showYtMessage(data.error || "Queue action failed", true);
+            return;
+          }
+          renderYouTubeQueue(data);
+          if (data.cleanup && (data.cleanup.files_deleted > 0 || data.cleanup.bytes_freed > 0)) {
+            showYtMessage(
+              `Queue updated — deleted ${data.cleanup.files_deleted || 0} file(s) and freed ${formatBytes(data.cleanup.bytes_freed)}.`,
+              false
+            );
+          }
+        } catch (e) {
+          showYtMessage(String(e), true);
         }
       }
 
@@ -2525,6 +3053,7 @@
           if (wasRunning && !data.running) {
             stopPolling();
             loadMeta(els.config.value.trim());
+            loadYouTubeQueue();
           }
         } catch {
           // ignore transient poll errors
@@ -2544,6 +3073,20 @@
       }
 
       async function runPayload(payload) {
+        const bl = getBacklogStats();
+        if (isGenerationCommand(payload) && bl.total > 0) {
+          const ok = window.confirm(
+            `You still have ${bl.total} un-uploaded clip(s) across ${bl.batches || 1} batch(es) in the YouTube upload queue ` +
+            `(${bl.remaining_today}/${bl.daily_limit} slots remaining today).\n\n` +
+            `Upload or delete the remaining batches first, or click OK to generate more clips anyway.`
+          );
+          if (!ok) {
+            const d = $("youtubeDrawer");
+            d.open = true;
+            $("ytQueueSection").scrollIntoView({ behavior: "smooth", block: "start" });
+            return;
+          }
+        }
         try {
           const buildRes = await fetch("/api/build", {
             method: "POST",
@@ -2629,6 +3172,7 @@
 
         loadMeta("");
         loadYouTubeStatus(true);
+        loadYouTubeQueue();
         syncUIState();
       }
 
@@ -2698,6 +3242,7 @@
       $("btnReloadConfig").addEventListener("click", () => {
         loadMeta(els.config.value.trim());
         loadYouTubeStatus(true);
+        loadYouTubeQueue();
       });
       $("btnReset").addEventListener("click", resetForm);
 
@@ -2721,6 +3266,12 @@
         const d = $("youtubeDrawer");
         d.open = true;
         d.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+
+      $("ytQueueHeaderPill").addEventListener("click", () => {
+        const d = $("youtubeDrawer");
+        d.open = true;
+        $("ytQueueSection").scrollIntoView({ behavior: "smooth", block: "start" });
       });
 
       $("f-yt-file").addEventListener("change", (ev) => {
@@ -2844,7 +3395,14 @@
             enabled: $("f-yt-cfg-enabled").checked,
             privacy_status: $("f-yt-cfg-privacy").value,
             schedule_spacing_hours: $("f-yt-cfg-spacing").value === "" ? 0 : Number($("f-yt-cfg-spacing").value),
+            daily_upload_limit: $("f-yt-cfg-daily-limit").value === "" ? 6 : parseInt($("f-yt-cfg-daily-limit").value, 10),
+            queue_order: $("f-yt-cfg-queue-order").value,
             category_id: $("f-yt-cfg-category").value,
+            auto_enqueue: $("f-yt-cfg-auto-enqueue").checked,
+            auto_drain_on_all: $("f-yt-cfg-auto-drain").checked,
+            managed_storage: $("f-yt-cfg-managed-storage").checked,
+            auto_cleanup_after_upload: $("f-yt-cfg-auto-cleanup").checked,
+            delete_files_on_remove: $("f-yt-cfg-delete-on-remove").checked,
             append_shorts_hashtag: $("f-yt-cfg-append-shorts").checked,
             include_source_credit: $("f-yt-cfg-credit").checked,
             made_for_kids: $("f-yt-cfg-kids").checked,
@@ -2863,6 +3421,7 @@
           setTimeout(() => { $("ytSettingsSavedNote").textContent = ""; }, 2500);
           renderYouTubeStatus(data);
           loadMeta(els.config.value.trim());
+          loadYouTubeQueue();
         } catch (e) {
           showYtMessage(String(e), true);
         }
@@ -2886,10 +3445,100 @@
         runPayload(p);
       });
 
+      $("btnQueueDrainNow").addEventListener("click", () => {
+        const p = getSharedFields();
+        p.cmd = "upload_queue";
+        p.run = "";
+        p.upload = false;
+        p.no_upload = false;
+        p.upload_dry_run = false;
+        runPayload(p);
+      });
+
+      $("btnQueueDryRun").addEventListener("click", () => {
+        const p = getSharedFields();
+        p.cmd = "upload_queue";
+        p.run = "";
+        p.upload = false;
+        p.no_upload = false;
+        p.upload_dry_run = true;
+        runPayload(p);
+      });
+
+      $("btnQueueTogglePause").addEventListener("click", () => {
+        const isPaused = $("ytQueueStatePill").textContent === "Paused";
+        queueAction(isPaused ? "resume" : "pause");
+      });
+
+      $("btnQueueRefresh").addEventListener("click", () => {
+        loadYouTubeQueue();
+      });
+
+      $("btnQueueClearDone").addEventListener("click", () => {
+        queueAction("clear_done");
+      });
+
+      $("btnQueueClearPending").addEventListener("click", () => {
+        const bl = getBacklogStats();
+        if (!bl.total) return;
+        const delFiles = !(YT_QUEUE && YT_QUEUE.delete_files_on_remove === false);
+        const fileNote = delFiles
+          ? "This will also delete their local MP4 files and clean up finished work folders."
+          : "(Local MP4 files on disk are kept.)";
+        if (!window.confirm(`Delete all ${bl.total} pending/failed clip(s) from the upload queue? ${fileNote}`)) {
+          return;
+        }
+        queueAction("clear_pending");
+      });
+
+      $("btnQueueClearHistory").addEventListener("click", () => {
+        if (!window.confirm("Clear all recent batch history records? (Today's PT quota count is preserved.)")) {
+          return;
+        }
+        queueAction("clear_history");
+      });
+
+      $("btnJumpToQueueFromWarn").addEventListener("click", () => {
+        const d = $("youtubeDrawer");
+        d.open = true;
+        $("ytQueueSection").scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+
+      $("btnQueueRetryFailed").addEventListener("click", () => {
+        queueAction("retry", "all_failed");
+      });
+
+      $("btnQueueEnqueueRun").addEventListener("click", async () => {
+        const runId = $("ytEnqueueRunSelect").value;
+        if (!runId) {
+          showYtMessage("Select a finished run to enqueue.", true);
+          return;
+        }
+        showYtMessage("", false);
+        try {
+          const res = await fetch("/api/youtube/queue/enqueue", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ config: els.config.value.trim(), run_id: runId }),
+          });
+          const data = await res.json();
+          if (!res.ok || !data.ok) {
+            showYtMessage(data.error || "Failed to enqueue run", true);
+            return;
+          }
+          renderYouTubeQueue(data);
+          const eq = data.enqueued || {};
+          showYtMessage(`Enqueued ${runId}: +${eq.added || 0} added, ${eq.updated || 0} updated.`, false);
+        } catch (e) {
+          showYtMessage(String(e), true);
+        }
+      });
+
       // Init
       (async () => {
         await loadMeta("");
         loadYouTubeStatus(true);
+        loadYouTubeQueue();
         await pollLogsOnce();
         if (isRunning) startPolling();
       })();

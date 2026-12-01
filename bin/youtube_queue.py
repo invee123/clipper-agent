@@ -1,0 +1,1042 @@
+#!/usr/bin/env python3
+"""Persistent YouTube Shorts upload queue, Pacific-Time quota tracker, and batch planner.
+
+Decouples clip generation from YouTube's 6 Shorts/day (10,000 units/day) default API
+quota so users can generate unlimited clips/runs at once and drain 6/day automatically
+across days (resets at 00:00 America/Los_Angeles).
+"""
+from collections import defaultdict, deque
+import datetime as dt
+import json
+import os
+import secrets
+import shutil
+from zoneinfo import ZoneInfo
+
+import youtube_upload as YT
+
+PT_TZ = ZoneInfo("America/Los_Angeles")
+
+
+def pt_now(now_utc=None):
+    """Return current (or given) datetime in America/Los_Angeles (Pacific Time)."""
+    base = now_utc or dt.datetime.now(dt.timezone.utc)
+    if base.tzinfo is None:
+        base = base.replace(tzinfo=dt.timezone.utc)
+    return base.astimezone(PT_TZ)
+
+
+def pt_date_str(now_utc=None):
+    """Return YYYY-MM-DD date string in Pacific Time."""
+    return pt_now(now_utc).date().isoformat()
+
+
+def _format_duration_human(seconds):
+    secs = max(0, int(seconds))
+    h, rem = divmod(secs, 3600)
+    m, _ = divmod(rem, 60)
+    if h > 0:
+        return f"{h}h {m}m"
+    return f"{m}m"
+
+
+def next_pt_reset_info(now_utc=None):
+    """Return Pacific Time date and exact UTC reset info for next midnight PT."""
+    now_pt = pt_now(now_utc)
+    today_pt = now_pt.date()
+    next_midnight_pt = dt.datetime.combine(
+        today_pt + dt.timedelta(days=1),
+        dt.time(0, 0, 0),
+        tzinfo=PT_TZ,
+    )
+    reset_utc = next_midnight_pt.astimezone(dt.timezone.utc)
+    now_as_utc = now_pt.astimezone(dt.timezone.utc)
+    secs = max(0, int((reset_utc - now_as_utc).total_seconds()))
+    return {
+        "pt_date": today_pt.isoformat(),
+        "next_reset_utc": reset_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "seconds_until_reset": secs,
+        "human_until_reset": _format_duration_human(secs),
+    }
+
+
+def _empty_queue():
+    return {
+        "version": 1,
+        "paused": False,
+        "quota_blocked_until_pt_date": None,
+        "daily_uploads_by_pt_date": {},
+        "items": [],
+        "batches": [],
+    }
+
+
+def load_queue(queue_path):
+    """Load persistent upload queue JSON, returning normalized structure."""
+    if not queue_path or not os.path.exists(queue_path):
+        return _empty_queue()
+    try:
+        with open(queue_path, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return _empty_queue()
+    if not isinstance(raw, dict):
+        return _empty_queue()
+
+    out = _empty_queue()
+    out["version"] = int(raw.get("version") or 1)
+    out["paused"] = bool(raw.get("paused", False))
+    out["quota_blocked_until_pt_date"] = raw.get("quota_blocked_until_pt_date") or None
+    if isinstance(raw.get("daily_uploads_by_pt_date"), dict):
+        out["daily_uploads_by_pt_date"] = {
+            str(k): int(v) for k, v in raw["daily_uploads_by_pt_date"].items() if isinstance(v, (int, float)) and v >= 0
+        }
+    if isinstance(raw.get("items"), list):
+        out["items"] = [x for x in raw["items"] if isinstance(x, dict) and x.get("id")]
+    if isinstance(raw.get("batches"), list):
+        out["batches"] = [x for x in raw["batches"] if isinstance(x, dict)]
+    return out
+
+
+def save_queue(queue_path, data):
+    """Atomically write upload queue JSON."""
+    parent = os.path.dirname(os.path.abspath(queue_path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp = f"{queue_path}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, queue_path)
+
+
+def daily_quota_status(queue_data, yt_cfg, now_utc=None):
+    """Compute today's Pacific-Time upload usage and remaining quota slots."""
+    reset = next_pt_reset_info(now_utc)
+    pt_d = reset["pt_date"]
+    limit = max(1, int(yt_cfg.get("daily_upload_limit") or 6))
+
+    by_date = queue_data.get("daily_uploads_by_pt_date") or {}
+    recorded = int(by_date.get(pt_d) or 0)
+    item_count = sum(
+        1 for it in (queue_data.get("items") or [])
+        if it.get("status") == "uploaded" and it.get("uploaded_pt_date") == pt_d
+    )
+    used_today = max(recorded, item_count)
+    quota_blocked_today = (queue_data.get("quota_blocked_until_pt_date") == pt_d)
+    remaining_today = 0 if quota_blocked_today else max(0, limit - used_today)
+
+    return {
+        "daily_limit": limit,
+        "used_today": used_today,
+        "remaining_today": remaining_today,
+        "quota_blocked_today": quota_blocked_today,
+        "pt_date": pt_d,
+        "next_reset_utc": reset["next_reset_utc"],
+        "seconds_until_reset": reset["seconds_until_reset"],
+        "human_until_reset": reset["human_until_reset"],
+    }
+
+
+def resolve_item_mp4(item):
+    """Return first existing MP4 file path for a queue item, or None."""
+    for key in ("file_path", "fallback_path"):
+        p = item.get(key)
+        if p and os.path.exists(p):
+            return p
+    return None
+
+
+def order_pending_items(items, mode="round_robin"):
+    """Order pending items by priority desc, then 'round_robin' across creators/runs or 'fifo'."""
+    pending = [it for it in (items or []) if it.get("status") == "pending"]
+    if not pending:
+        return []
+
+    by_prio = defaultdict(list)
+    for it in pending:
+        try:
+            prio = int(it.get("priority") or 0)
+        except (TypeError, ValueError):
+            prio = 0
+        by_prio[prio].append(it)
+
+    ordered = []
+    for prio in sorted(by_prio.keys(), reverse=True):
+        tier = sorted(
+            by_prio[prio],
+            key=lambda x: (
+                str(x.get("enqueued_at") or ""),
+                str(x.get("run_id") or ""),
+                str(x.get("clip_n") or ""),
+            ),
+        )
+        if mode == "fifo":
+            ordered.extend(tier)
+            continue
+
+        # Round-robin across creator (or run_id when creator missing), preserving FIFO within each bucket
+        buckets = {}
+        bucket_order = []
+        for it in tier:
+            bkey = str(it.get("creator") or it.get("run_id") or "default")
+            if bkey not in buckets:
+                buckets[bkey] = deque()
+                bucket_order.append(bkey)
+            buckets[bkey].append(it)
+
+        active = deque(bucket_order)
+        while active:
+            bkey = active.popleft()
+            q = buckets[bkey]
+            if q:
+                ordered.append(q.popleft())
+            if q:
+                active.append(bkey)
+
+    return ordered
+
+
+def _compact_plan_item(item):
+    return {
+        "id": item.get("id"),
+        "run_id": item.get("run_id"),
+        "clip_n": item.get("clip_n"),
+        "creator": item.get("creator") or "",
+        "title": item.get("title_note") or item.get("title") or item.get("id"),
+        "file_exists": resolve_item_mp4(item) is not None,
+        "priority": int(item.get("priority") or 0),
+        "status": item.get("status") or "pending",
+        "attempts": int(item.get("attempts") or 0),
+        "last_error": item.get("last_error"),
+    }
+
+
+def plan_upload_batches(queue_data, yt_cfg, now_utc=None, connected=None):
+    """Build multi-day batch forecast, quota status, counts, and clear user instruction."""
+    quota = daily_quota_status(queue_data, yt_cfg, now_utc=now_utc)
+    order_mode = yt_cfg.get("queue_order") or "round_robin"
+    paused = bool(queue_data.get("paused", False))
+    all_items = queue_data.get("items") or []
+
+    counts = {
+        "pending": sum(1 for x in all_items if x.get("status") == "pending"),
+        "uploaded": sum(1 for x in all_items if x.get("status") == "uploaded"),
+        "failed": sum(1 for x in all_items if x.get("status") == "failed"),
+        "skipped": sum(1 for x in all_items if x.get("status") == "skipped"),
+        "total": len(all_items),
+    }
+
+    ordered = order_pending_items(all_items, mode=order_mode)
+    plan = []
+    if ordered:
+        today_date = dt.date.fromisoformat(quota["pt_date"])
+        limit = quota["daily_limit"]
+        rem = quota["remaining_today"]
+        max_per_run = max(1, int(yt_cfg.get("max_uploads_per_run") or limit))
+
+        idx = 0
+        day_offset = 0 if rem > 0 else 1
+        batch_num = 1
+        while idx < len(ordered):
+            slot_cap = min(rem, max_per_run) if (day_offset == 0 and rem > 0) else limit
+            if slot_cap <= 0:
+                slot_cap = limit
+            chunk = ordered[idx: idx + slot_cap]
+            idx += len(chunk)
+            target_date = today_date + dt.timedelta(days=day_offset)
+            if day_offset == 0:
+                label = f"Batch {batch_num} — Today ({target_date.isoformat()} PT)"
+            elif day_offset == 1:
+                label = f"Batch {batch_num} — Tomorrow ({target_date.isoformat()} PT)"
+            else:
+                label = f"Batch {batch_num} — In {day_offset} days ({target_date.isoformat()} PT)"
+            plan.append({
+                "batch_number": batch_num,
+                "pt_date": target_date.isoformat(),
+                "label": label,
+                "can_run_now": (day_offset == 0 and not paused and rem > 0),
+                "count": len(chunk),
+                "items": [_compact_plan_item(x) for x in chunk],
+            })
+            batch_num += 1
+            day_offset += 1
+
+    # Human-readable instruction telling the user exact state and next action
+    if connected is False:
+        instruction = (
+            f"{counts['pending']} clip(s) queued. Connect your YouTube account in the GUI (or run `yt_auth`) "
+            "before draining batches."
+        )
+    elif counts["pending"] == 0:
+        if counts["failed"] > 0:
+            instruction = f"No pending clips, but {counts['failed']} clip(s) failed — inspect errors and click Retry Failed."
+        else:
+            instruction = (
+                f"Queue is empty. {quota['remaining_today']}/{quota['daily_limit']} upload slots remaining today "
+                f"(resets in {quota['human_until_reset']} at midnight PT)."
+            )
+    elif paused:
+        instruction = (
+            f"Queue is paused with {counts['pending']} pending clip(s) across {len(plan)} batch(es). "
+            "Resume the queue when ready to upload."
+        )
+    elif quota["remaining_today"] > 0:
+        b1 = plan[0]
+        if len(plan) == 1:
+            instruction = (
+                f"Ready to upload Batch 1 ({b1['count']} clip(s)) now — {quota['remaining_today']}/{quota['daily_limit']} "
+                "slots available today."
+            )
+        else:
+            instruction = (
+                f"Ready to upload Batch 1 ({b1['count']} clip(s)) today; remaining {counts['pending'] - b1['count']} "
+                f"clip(s) will upload across {len(plan) - 1} future daily batch(es) ({quota['daily_limit']}/day, resets at midnight PT)."
+            )
+    else:
+        instruction = (
+            f"Daily limit reached ({quota['used_today']}/{quota['daily_limit']} used today). "
+            f"{counts['pending']} clip(s) are scheduled across {len(plan)} batch(es) starting in "
+            f"{quota['human_until_reset']} (00:00 PT)."
+        )
+
+    recent_batches = list(reversed((queue_data.get("batches") or [])[-10:]))
+    return {
+        "quota": quota,
+        "paused": paused,
+        "order_mode": order_mode,
+        "counts": counts,
+        "plan": plan,
+        "instruction": instruction,
+        "recent_batches": recent_batches,
+    }
+
+
+def _find_delivered_mp4(run_data, pick):
+    """Locate delivered MP4 path for a pick if available."""
+    delivered_to = run_data.get("delivered_to")
+    title = pick.get("title")
+    render_out = (pick.get("render") or {}).get("out")
+    if not delivered_to or not os.path.isdir(delivered_to):
+        return None
+    if title:
+        direct = os.path.join(delivered_to, f"{title}.mp4")
+        if os.path.exists(direct):
+            return direct
+    target_names = set()
+    if title:
+        target_names.add(f"{title}.mp4")
+    if render_out:
+        target_names.add(os.path.basename(render_out))
+    for root, _, files in os.walk(delivered_to):
+        for name in target_names:
+            if name in files:
+                return os.path.join(root, name)
+    return None
+
+
+def enqueue_run_clips(work_root, run_data, yt_cfg, only=None, force=False):
+    """Add eligible rendered/delivered clips from a run into the persistent upload queue."""
+    queue_path = yt_cfg["queue_path"]
+    q = load_queue(queue_path)
+    run_id = run_data.get("run_id") or "unknown"
+    creator = run_data.get("creator") or ""
+    vod = run_data.get("vod") if isinstance(run_data.get("vod"), dict) else {}
+    picks = run_data.get("picks") if isinstance(run_data.get("picks"), list) else []
+
+    by_id = {it["id"]: it for it in q["items"]}
+    now_iso = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    added = 0
+    updated = 0
+    skipped_uploaded = 0
+
+    sorted_picks = sorted(
+        picks,
+        key=lambda p: int(p["n"]) if str(p.get("n", "")).isdigit() else 0,
+    )
+    for p in sorted_picks:
+        if not isinstance(p, dict) or not p.get("render") or (p.get("qa") or {}).get("spec_errors"):
+            continue
+        clip_n = str(p.get("n") or "").zfill(2)
+        if only and clip_n not in only:
+            continue
+
+        delivered_mp4 = _find_delivered_mp4(run_data, p)
+        render_out = (p.get("render") or {}).get("out")
+        render_mp4 = render_out if (render_out and os.path.exists(render_out)) else None
+        primary_path = delivered_mp4 or render_mp4
+        if not primary_path:
+            continue
+        fallback_path = render_mp4 if (render_mp4 and render_mp4 != primary_path) else (
+            delivered_mp4 if (delivered_mp4 and delivered_mp4 != primary_path) else None
+        )
+
+        item_id = f"{run_id}:{clip_n}"
+        existing = by_id.get(item_id)
+        pick_yt = p.get("youtube") if isinstance(p.get("youtube"), dict) else None
+
+        if not force:
+            if pick_yt and pick_yt.get("video_id"):
+                if existing and existing.get("status") != "uploaded":
+                    existing["status"] = "uploaded"
+                    existing["youtube"] = pick_yt
+                    updated += 1
+                skipped_uploaded += 1
+                continue
+            if existing and existing.get("status") == "uploaded":
+                skipped_uploaded += 1
+                continue
+
+        meta_fields = {
+            "run_id": run_id,
+            "clip_n": clip_n,
+            "creator": creator,
+            "vod_id": vod.get("id") or "",
+            "vod_url": vod.get("url") or "",
+            "vod_title": vod.get("title") or "",
+            "title": p.get("title") or f"Clip {clip_n}",
+            "title_note": p.get("title_note"),
+            "desc": p.get("desc") or "",
+            "tags": list(p.get("tags") or []),
+            "file_path": primary_path,
+            "fallback_path": fallback_path,
+        }
+
+        if existing:
+            existing.update(meta_fields)
+            if force or existing.get("status") in ("failed", "skipped"):
+                existing["status"] = "pending"
+                existing["attempts"] = 0
+                existing["last_error"] = None
+                if force:
+                    existing["youtube"] = None
+            updated += 1
+        else:
+            item = {
+                "id": item_id,
+                **meta_fields,
+                "status": "pending",
+                "priority": 0,
+                "enqueued_at": now_iso,
+                "attempts": 0,
+                "last_error": None,
+                "uploaded_pt_date": None,
+                "batch_id": None,
+                "youtube": None,
+            }
+            q["items"].append(item)
+            by_id[item_id] = item
+            added += 1
+
+    save_queue(queue_path, q)
+    total_pending = sum(1 for it in q["items"] if it.get("status") == "pending")
+    return {
+        "added": added,
+        "updated": updated,
+        "skipped_uploaded": skipped_uploaded,
+        "total_pending": total_pending,
+    }
+
+
+def sync_uploaded_back_to_run(work_root, item, yt_result):
+    """Mirror a successful queue upload back onto work/<run_id>/run.json (best effort)."""
+    run_id = item.get("run_id")
+    if not run_id:
+        return False
+    run_path = os.path.join(work_root, "work", run_id, "run.json")
+    if not os.path.exists(run_path):
+        return False
+    try:
+        with open(run_path, "r", encoding="utf-8") as f:
+            rj = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return False
+    if not isinstance(rj, dict):
+        return False
+
+    picks = rj.get("picks")
+    if not isinstance(picks, list):
+        return False
+
+    target_n = str(item.get("clip_n") or "").zfill(2)
+    changed = False
+    for p in picks:
+        if isinstance(p, dict) and str(p.get("n") or "").zfill(2) == target_n:
+            p["youtube"] = yt_result
+            changed = True
+            break
+    if not changed:
+        return False
+
+    eligible_picks = [
+        p for p in picks
+        if isinstance(p, dict) and p.get("render") and not (p.get("qa") or {}).get("spec_errors")
+    ]
+    rj["uploaded"] = [
+        p["youtube"] for p in eligible_picks if (p.get("youtube") or {}).get("video_id")
+    ]
+    if eligible_picks and all((p.get("youtube") or {}).get("video_id") for p in eligible_picks):
+        rj.setdefault("stages", {})["upload"] = "done"
+
+    tmp = f"{run_path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(rj, f, indent=1)
+    os.replace(tmp, run_path)
+    return True
+
+
+def _format_bytes(num_bytes):
+    n = max(0, int(num_bytes or 0))
+    if n < 1024:
+        return f"{n} B"
+    if n < 1024 * 1024:
+        return f"{n / 1024:.1f} KB"
+    if n < 1024 * 1024 * 1024:
+        return f"{n / (1024 * 1024):.1f} MB"
+    return f"{n / (1024 * 1024 * 1024):.2f} GB"
+
+
+def _is_strictly_inside(child_real, parent_real):
+    if not child_real or not parent_real:
+        return False
+    try:
+        return os.path.commonpath([child_real, parent_real]) == parent_real and child_real != parent_real
+    except ValueError:
+        return False
+
+
+def _is_safe_mp4_path(path, work_root, output_root=None):
+    """Verify path is an existing .mp4 strictly inside app-managed directories."""
+    if not path or not os.path.isfile(path) or not str(path).lower().endswith(".mp4"):
+        return False
+    real_p = os.path.realpath(path)
+    allowed = [
+        os.path.realpath(os.path.join(work_root, "state", "queued_clips")),
+        os.path.realpath(os.path.join(work_root, "work")),
+    ]
+    if output_root:
+        allowed.append(os.path.realpath(os.path.expanduser(str(output_root))))
+    return any(_is_strictly_inside(real_p, root) for root in allowed)
+
+
+def delete_item_files(item, work_root, output_root=None):
+    """Safely delete local MP4 files associated with a queue item; return (files_deleted, bytes_freed)."""
+    if not isinstance(item, dict) or not work_root:
+        return 0, 0
+    staging_root = os.path.realpath(os.path.join(work_root, "state", "queued_clips"))
+    seen = set()
+    files_deleted = 0
+    bytes_freed = 0
+    for key in ("file_path", "fallback_path"):
+        raw = item.get(key)
+        if not raw:
+            continue
+        real_p = os.path.realpath(raw)
+        if real_p in seen:
+            continue
+        seen.add(real_p)
+        if not _is_safe_mp4_path(raw, work_root, output_root=output_root):
+            continue
+        try:
+            sz = os.path.getsize(real_p)
+            os.remove(real_p)
+            files_deleted += 1
+            bytes_freed += sz
+            parent = os.path.dirname(real_p)
+            if _is_strictly_inside(parent, staging_root) and os.path.isdir(parent) and not os.listdir(parent):
+                os.rmdir(parent)
+        except OSError:
+            pass
+    return files_deleted, bytes_freed
+
+
+def _dir_size_bytes(path):
+    total = 0
+    for root, _, files in os.walk(path):
+        for fn in files:
+            try:
+                total += os.path.getsize(os.path.join(root, fn))
+            except OSError:
+                pass
+    return total
+
+
+def cleanup_finished_run_work(work_root, run_id, queue_data):
+    """Delete heavy intermediate work/<run_id>/ subdirs once no pending/failed items remain for that run."""
+    if not work_root or not run_id:
+        return 0, 0
+    still_active = any(
+        it.get("run_id") == run_id and it.get("status") in ("pending", "failed")
+        for it in (queue_data.get("items") or [])
+    )
+    if still_active:
+        return 0, 0
+
+    run_dir = os.path.join(work_root, "work", str(run_id))
+    dirs_removed = 0
+    bytes_freed = 0
+    if os.path.isdir(run_dir):
+        for sub in ("sections", "clips", "frames", "qa", "out", "src"):
+            sub_path = os.path.join(run_dir, sub)
+            if os.path.isdir(sub_path):
+                bytes_freed += _dir_size_bytes(sub_path)
+                try:
+                    shutil.rmtree(sub_path)
+                    dirs_removed += 1
+                except OSError:
+                    pass
+
+    staged_dir = os.path.join(work_root, "state", "queued_clips", str(run_id))
+    if os.path.isdir(staged_dir):
+        try:
+            if not os.listdir(staged_dir):
+                os.rmdir(staged_dir)
+        except OSError:
+            pass
+
+    return dirs_removed, bytes_freed
+
+
+def compute_storage_stats(queue_data, yt_cfg, work_root):
+    """Summarize disk footprint of queued MP4s and heavy intermediate work directories."""
+    seen_files = set()
+    queued_files = 0
+    queued_bytes = 0
+    run_ids = set()
+    for it in (queue_data.get("items") or []):
+        if it.get("run_id"):
+            run_ids.add(str(it["run_id"]))
+        if it.get("status") not in ("pending", "failed"):
+            continue
+        p = resolve_item_mp4(it)
+        if p:
+            rp = os.path.realpath(p)
+            if rp not in seen_files:
+                seen_files.add(rp)
+                try:
+                    queued_bytes += os.path.getsize(rp)
+                    queued_files += 1
+                except OSError:
+                    pass
+
+    work_bytes = 0
+    for rid in run_ids:
+        run_dir = os.path.join(work_root, "work", rid)
+        if os.path.isdir(run_dir):
+            for sub in ("sections", "clips", "frames", "qa", "out", "src"):
+                sp = os.path.join(run_dir, sub)
+                if os.path.isdir(sp):
+                    work_bytes += _dir_size_bytes(sp)
+
+    total_bytes = queued_bytes + work_bytes
+    return {
+        "managed_storage": bool(yt_cfg.get("managed_storage", True)),
+        "auto_cleanup_after_upload": bool(yt_cfg.get("auto_cleanup_after_upload", True)),
+        "delete_files_on_remove": bool(yt_cfg.get("delete_files_on_remove", True)),
+        "queued_files": queued_files,
+        "queued_bytes": queued_bytes,
+        "work_bytes": work_bytes,
+        "total_bytes": total_bytes,
+        "human_queued": _format_bytes(queued_bytes),
+        "human_work": _format_bytes(work_bytes),
+        "human_total": _format_bytes(total_bytes),
+    }
+
+
+def mutate_queue(
+    queue_path,
+    action,
+    item_id=None,
+    item_ids=None,
+    batch_id=None,
+    run_id=None,
+    delete_files=False,
+    work_root=None,
+    output_root=None,
+    cleanup_stats=None,
+):
+    """Apply an item-level or batch-level queue management action.
+
+    Preserves daily_uploads_by_pt_date so deleting items or history never resets today's PT quota.
+    """
+    q = load_queue(queue_path)
+    act = str(action or "").strip().lower()
+    ids = [str(x) for x in (item_ids or []) if x]
+    if not ids and item_id:
+        ids = [str(item_id)]
+    id_set = set(ids)
+    removed_items = []
+
+    if act == "pause":
+        q["paused"] = True
+    elif act == "resume":
+        q["paused"] = False
+    elif act == "clear_done":
+        q["items"] = [it for it in q["items"] if it.get("status") not in ("uploaded", "skipped")]
+    elif act == "clear_pending":
+        removed_items = [it for it in q["items"] if it.get("status") in ("pending", "failed")]
+        q["items"] = [it for it in q["items"] if it.get("status") not in ("pending", "failed")]
+    elif act == "clear_history":
+        q["batches"] = []
+    elif act == "delete_history_batch":
+        bid = str(batch_id or "").strip()
+        if not bid:
+            raise ValueError("batch_id is required for delete_history_batch")
+        before = len(q["batches"])
+        q["batches"] = [b for b in q["batches"] if str(b.get("batch_id") or "") != bid]
+        if len(q["batches"]) == before:
+            raise ValueError(f"Batch history record not found: {bid}")
+    elif act == "delete_run":
+        rid = str(run_id or "").strip()
+        if not rid:
+            raise ValueError("run_id is required for delete_run")
+        removed_items = [
+            it for it in q["items"]
+            if it.get("run_id") == rid and it.get("status") in ("pending", "failed")
+        ]
+        if not removed_items:
+            raise ValueError(f"No pending/failed queue items found for run: {rid}")
+        rem_ids = {it["id"] for it in removed_items}
+        q["items"] = [it for it in q["items"] if it.get("id") not in rem_ids]
+    elif act in ("delete_batch", "remove_items"):
+        if not id_set:
+            raise ValueError("item_ids is required")
+        removed_items = [it for it in q["items"] if it.get("id") in id_set]
+        if not removed_items:
+            raise ValueError("No matching queue items found to delete")
+        q["items"] = [it for it in q["items"] if it.get("id") not in id_set]
+    elif act == "skip_batch":
+        if not id_set:
+            raise ValueError("item_ids is required")
+        matched = 0
+        for it in q["items"]:
+            if it.get("id") in id_set:
+                it["status"] = "skipped"
+                matched += 1
+        if not matched:
+            raise ValueError("No matching queue items found to skip")
+    elif act == "prioritize_batch":
+        if not id_set:
+            raise ValueError("item_ids is required")
+        max_prio = max((int(it.get("priority") or 0) for it in q["items"]), default=0)
+        matched = 0
+        for it in q["items"]:
+            if it.get("id") in id_set:
+                it["priority"] = max_prio + 1
+                matched += 1
+        if not matched:
+            raise ValueError("No matching queue items found to prioritize")
+    elif act == "retry":
+        if not item_id or item_id == "all_failed":
+            for it in q["items"]:
+                if it.get("status") == "failed":
+                    it["status"] = "pending"
+                    it["attempts"] = 0
+                    it["last_error"] = None
+        else:
+            hit = next((it for it in q["items"] if it.get("id") == item_id), None)
+            if not hit:
+                raise ValueError(f"Queue item not found: {item_id}")
+            hit["status"] = "pending"
+            hit["attempts"] = 0
+            hit["last_error"] = None
+    elif act == "remove":
+        removed_items = [it for it in q["items"] if it.get("id") == item_id]
+        if not removed_items:
+            raise ValueError(f"Queue item not found: {item_id}")
+        q["items"] = [it for it in q["items"] if it.get("id") != item_id]
+    elif act == "skip":
+        hit = next((it for it in q["items"] if it.get("id") == item_id), None)
+        if not hit:
+            raise ValueError(f"Queue item not found: {item_id}")
+        hit["status"] = "skipped"
+    elif act == "prioritize":
+        hit = next((it for it in q["items"] if it.get("id") == item_id), None)
+        if not hit:
+            raise ValueError(f"Queue item not found: {item_id}")
+        max_prio = max((int(it.get("priority") or 0) for it in q["items"]), default=0)
+        hit["priority"] = max_prio + 1
+    else:
+        raise ValueError(f"Unsupported queue action: {action}")
+
+    save_queue(queue_path, q)
+
+    stats = {"files_deleted": 0, "bytes_freed": 0, "runs_cleaned": 0}
+    if delete_files and work_root and removed_items:
+        affected_runs = set()
+        for it in removed_items:
+            fd, bf = delete_item_files(it, work_root, output_root=output_root)
+            stats["files_deleted"] += fd
+            stats["bytes_freed"] += bf
+            if it.get("run_id"):
+                affected_runs.add(it["run_id"])
+        for rid in affected_runs:
+            dr, bf_w = cleanup_finished_run_work(work_root, rid, q)
+            if dr > 0:
+                stats["runs_cleaned"] += 1
+            stats["bytes_freed"] += bf_w
+
+    if isinstance(cleanup_stats, dict):
+        cleanup_stats.update(stats)
+    return q
+
+
+def drain_queue(
+    cfg,
+    work_root,
+    run_id_filter=None,
+    only_filter=None,
+    max_count=None,
+    privacy_override=None,
+    schedule_hours_override=None,
+    order_override=None,
+    dry_run=False,
+    ignore_paused=False,
+    force_reupload=False,
+    log=print,
+):
+    """Upload the next available daily batch from the persistent queue within PT quota."""
+    yt_cfg = YT.resolve_youtube_cfg(cfg, work_root)
+    queue_path = yt_cfg["queue_path"]
+    q = load_queue(queue_path)
+    quota = daily_quota_status(q, yt_cfg)
+    order_mode = order_override or yt_cfg.get("queue_order") or "round_robin"
+
+    if q.get("paused") and not ignore_paused and not dry_run:
+        plan = plan_upload_batches(q, yt_cfg)
+        log(f"  upload queue is paused ({plan['counts']['pending']} pending). Resume to upload.")
+        return {
+            "ok": True,
+            "paused": True,
+            "quota_exhausted": False,
+            "quota_hit": False,
+            "batch": None,
+            "uploaded_items": [],
+            "failed_items": [],
+            "uploaded_count": 0,
+            "deferred_count": plan["counts"]["pending"],
+            "quota": quota,
+            "plan": plan,
+        }
+
+    ordered = order_pending_items(q["items"], mode=order_mode)
+    if run_id_filter:
+        ordered = [it for it in ordered if it.get("run_id") == run_id_filter]
+    if only_filter:
+        only_norm = {str(x).strip().zfill(2) for x in only_filter}
+        ordered = [it for it in ordered if str(it.get("clip_n") or "").zfill(2) in only_norm]
+
+    if not ordered:
+        plan = plan_upload_batches(q, yt_cfg)
+        log("  no pending clips in upload queue.")
+        return {
+            "ok": True,
+            "paused": bool(q.get("paused")),
+            "quota_exhausted": False,
+            "quota_hit": False,
+            "batch": None,
+            "uploaded_items": [],
+            "failed_items": [],
+            "uploaded_count": 0,
+            "deferred_count": 0,
+            "quota": quota,
+            "plan": plan,
+        }
+
+    remaining = quota["remaining_today"]
+    spacing_hours = (
+        float(schedule_hours_override)
+        if schedule_hours_override is not None
+        else float(yt_cfg.get("schedule_spacing_hours") or 0)
+    )
+
+    if dry_run:
+        preview_cap = remaining if remaining > 0 else quota["daily_limit"]
+        if max_count is not None:
+            preview_cap = min(preview_cap, max(1, int(max_count)))
+        else:
+            preview_cap = min(preview_cap, max(1, int(yt_cfg.get("max_uploads_per_run") or preview_cap)))
+        batch_items = ordered[:preview_cap]
+        sched_times = YT.compute_schedule_times(
+            len(batch_items), spacing_hours, delay_minutes=yt_cfg.get("schedule_delay_minutes", 30)
+        )
+        when_note = (
+            f"today ({quota['pt_date']} PT)"
+            if remaining > 0
+            else f"next reset ({quota['human_until_reset']} until midnight PT)"
+        )
+        log(f"  queue dry-run: {len(batch_items)} clip(s) in next batch ({when_note}), {len(ordered)} matching pending:")
+        for it, pub_at in zip(batch_items, sched_times):
+            mp4 = resolve_item_mp4(it)
+            mb = (os.path.getsize(mp4) / (1024 * 1024)) if mp4 else 0.0
+            vod_info = {"url": it["vod_url"]} if it.get("vod_url") else None
+            body, notify_subs = YT.build_video_metadata(
+                it, yt_cfg, vod_info=vod_info, publish_at=pub_at, privacy_override=privacy_override
+            )
+            snip, st = body["snippet"], body["status"]
+            sched_str = f" publishAt={st['publishAt']}" if st.get("publishAt") else ""
+            missing_note = "" if mp4 else " [FILE MISSING]"
+            log(
+                f"    [{it['id']}] ({mb:.1f} MB){missing_note} -> title={snip['title']!r} "
+                f"privacy={st['privacyStatus']}{sched_str} tags={len(snip.get('tags') or [])} notify={notify_subs}"
+            )
+        plan = plan_upload_batches(q, yt_cfg)
+        log(f"  next: {plan['instruction']}")
+        return {
+            "ok": True,
+            "dry_run": True,
+            "paused": bool(q.get("paused")),
+            "quota_exhausted": remaining <= 0,
+            "quota_hit": False,
+            "batch": None,
+            "uploaded_items": [],
+            "failed_items": [],
+            "uploaded_count": 0,
+            "deferred_count": len(ordered),
+            "quota": quota,
+            "plan": plan,
+        }
+
+    if remaining <= 0:
+        plan = plan_upload_batches(q, yt_cfg)
+        log(
+            f"  daily YouTube upload limit reached ({quota['used_today']}/{quota['daily_limit']} used on {quota['pt_date']} PT). "
+            f"{len(ordered)} clip(s) remain queued — resets in {quota['human_until_reset']} (00:00 PT)."
+        )
+        return {
+            "ok": True,
+            "paused": bool(q.get("paused")),
+            "quota_exhausted": True,
+            "quota_hit": False,
+            "batch": None,
+            "uploaded_items": [],
+            "failed_items": [],
+            "uploaded_count": 0,
+            "deferred_count": len(ordered),
+            "quota": quota,
+            "plan": plan,
+        }
+
+    if max_count is not None:
+        cap = min(remaining, max(1, int(max_count)))
+    else:
+        cap = min(remaining, max(1, int(yt_cfg.get("max_uploads_per_run") or remaining)))
+    batch_items = ordered[:cap]
+    sched_times = YT.compute_schedule_times(
+        len(batch_items), spacing_hours, delay_minutes=yt_cfg.get("schedule_delay_minutes", 30)
+    )
+
+    access_token, _ = YT.get_valid_access_token(yt_cfg["client_secrets_path"], yt_cfg["token_path"])
+
+    pt_d = quota["pt_date"]
+    seq = sum(1 for b in (q.get("batches") or []) if b.get("pt_date") == pt_d) + 1
+    batch_id = f"{pt_d}-b{seq:02d}"
+    batch_rec = {
+        "batch_id": batch_id,
+        "pt_date": pt_d,
+        "started_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "ended_at": None,
+        "planned_count": len(batch_items),
+        "uploaded_count": 0,
+        "failed_count": 0,
+        "quota_hit": False,
+        "items": [],
+    }
+
+    uploaded_items = []
+    failed_items = []
+    quota_hit = False
+    total_cleanup = {"files_deleted": 0, "bytes_freed": 0, "runs_cleaned": 0}
+
+    log(f"  draining batch {batch_id}: {len(batch_items)} clip(s) (order={order_mode}, {remaining}/{quota['daily_limit']} slots left today)")
+    for it, pub_at in zip(batch_items, sched_times):
+        mp4 = resolve_item_mp4(it)
+        if not mp4:
+            it["attempts"] = int(it.get("attempts") or 0) + 1
+            it["last_error"] = "MP4 file not found on disk"
+            it["status"] = "failed"
+            failed_items.append(it)
+            batch_rec["failed_count"] += 1
+            batch_rec["items"].append({"id": it["id"], "status": "failed", "error": it["last_error"]})
+            save_queue(queue_path, q)
+            log(f"    [{it['id']}] FAILED: MP4 file not found ({it.get('file_path')})")
+            continue
+
+        vod_info = {"url": it["vod_url"]} if it.get("vod_url") else None
+        body, notify_subs = YT.build_video_metadata(
+            it, yt_cfg, vod_info=vod_info, publish_at=pub_at, privacy_override=privacy_override
+        )
+        mb = os.path.getsize(mp4) / (1024 * 1024)
+        sched_note = f" (scheduled {pub_at})" if pub_at else ""
+        log(f"    uploading [{it['id']}] ({mb:.1f} MB, {body['status']['privacyStatus']}{sched_note}): {body['snippet']['title']!r}")
+
+        try:
+            res = YT.upload_video(access_token, mp4, body, notify_subscribers=notify_subs, log=log)
+        except YT.YouTubeQuotaError as e:
+            quota_hit = True
+            q["quota_blocked_until_pt_date"] = pt_d
+            batch_rec["quota_hit"] = True
+            batch_rec["items"].append({"id": it["id"], "status": "deferred", "error": str(e)})
+            save_queue(queue_path, q)
+            log(f"    QUOTA REACHED: {e} — pausing today's batch; remaining clips stay pending until 00:00 PT.")
+            break
+        except YT.YouTubeError as e:
+            it["attempts"] = int(it.get("attempts") or 0) + 1
+            it["last_error"] = str(e)
+            if it["attempts"] >= 3:
+                it["status"] = "failed"
+            failed_items.append(it)
+            batch_rec["failed_count"] += 1
+            batch_rec["items"].append({"id": it["id"], "status": it["status"], "error": str(e)})
+            save_queue(queue_path, q)
+            log(f"    [{it['id']}] upload error (attempt {it['attempts']}): {e}")
+            continue
+
+        it["status"] = "uploaded"
+        it["last_error"] = None
+        it["uploaded_pt_date"] = pt_d
+        it["batch_id"] = batch_id
+        it["youtube"] = res
+        q["daily_uploads_by_pt_date"][pt_d] = int(q["daily_uploads_by_pt_date"].get(pt_d) or 0) + 1
+        uploaded_items.append(it)
+        batch_rec["uploaded_count"] += 1
+        batch_rec["items"].append({"id": it["id"], "status": "uploaded", "video_id": res["video_id"], "url": res["url"]})
+        save_queue(queue_path, q)
+        sync_uploaded_back_to_run(work_root, it, res)
+        log(f"    uploaded [{it['id']}] -> {res['url']} (Studio: {res['studio_url']})")
+
+        if yt_cfg.get("auto_cleanup_after_upload", True):
+            fd, bf = delete_item_files(it, work_root, output_root=cfg.get("output_root"))
+            dr, bf_w = cleanup_finished_run_work(work_root, it.get("run_id"), q)
+            it["cleaned_up"] = True
+            total_cleanup["files_deleted"] += fd
+            total_cleanup["bytes_freed"] += bf + bf_w
+            if dr > 0:
+                total_cleanup["runs_cleaned"] += 1
+            save_queue(queue_path, q)
+            if (bf + bf_w) > 0:
+                log(f"    auto-cleanup freed {_format_bytes(bf + bf_w)}")
+
+    batch_rec["ended_at"] = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    q["batches"].append(batch_rec)
+    if len(q["batches"]) > 100:
+        q["batches"] = q["batches"][-100:]
+    save_queue(queue_path, q)
+
+    plan = plan_upload_batches(q, yt_cfg)
+    log(f"  {plan['instruction']}")
+    return {
+        "ok": True,
+        "paused": bool(q.get("paused")),
+        "quota_exhausted": False,
+        "quota_hit": quota_hit,
+        "batch": batch_rec,
+        "uploaded_items": uploaded_items,
+        "failed_items": failed_items,
+        "uploaded_count": len(uploaded_items),
+        "deferred_count": plan["counts"]["pending"],
+        "cleanup": total_cleanup,
+        "quota": plan["quota"],
+        "plan": plan,
+    }

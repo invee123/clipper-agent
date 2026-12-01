@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Drains up to the daily YouTube Shorts quota (default 6/day, resetting at midnight PT)
+     from state/upload_queue.json every day at 6:00 AM local time.
+     Replace USERNAME with your macOS short user name (run: whoami), then:
+       sed -i '' "s/USERNAME/$(whoami)/g" launchd/com.clippipeline.upload-queue.plist
+       cp launchd/com.clippipeline.upload-queue.plist ~/Library/LaunchAgents/
+       launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-queue.plist
+     Test now:  launchctl kickstart -p gui/$(id -u)/com.clippipeline.upload-queue
+     Remove:    launchctl bootout gui/$(id -u)/com.clippipeline.upload-queue -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.clippipeline.upload-queue</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>/Users/USERNAME/Projects/clipper-agent/bin/run.sh</string>
+    <string>upload_queue</string>
+  </array>
+  <key>WorkingDirectory</key><string>/Users/USERNAME/Projects/clipper-agent</string>
+  <key>StartCalendarInterval</key>
+  <dict><key>Hour</key><integer>6</integer><key>Minute</key><integer>0</integer></dict>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>/opt/homebrew/opt/ffmpeg-full/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>HOME</key><string>/Users/USERNAME</string>
+  </dict>
+  <key>StandardOutPath</key><string>/Users/USERNAME/Projects/clipper-agent/logs/upload-queue.out.log</string>
+  <key>StandardErrorPath</key><string>/Users/USERNAME/Projects/clipper-agent/logs/upload-queue.err.log</string>
+  <key>RunAtLoad</key><false/>
+  <key>ProcessType</key><string>Standard</string>
+  <key>LowPriorityIO</key><false/>
+</dict>
+</plist>

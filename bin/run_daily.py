@@ -5,6 +5,9 @@
   run_daily.py all                   run every stage, resuming today's unfinished run if there is one
   run_daily.py <stage>               run one stage on the current run
         stages: find_vod fetch pick download layout render qa deliver upload
+  run_daily.py upload_queue          upload the next daily batch from the persistent queue
+  run_daily.py queue_status          show YouTube upload queue, PT quota, and batch plan
+  run_daily.py enqueue [--run ID]    add a finished run's clips to the upload queue
   run_daily.py yt_auth               authorize YouTube Shorts upload via OAuth 2.0
   run_daily.py yt_status             check YouTube OAuth connection & channel status
   run_daily.py status                print the current run's state as JSON
@@ -14,7 +17,7 @@ Options: --run RUN_ID (e.g. 2026-11-20 or 2026-11-20-2), --new (start a fresh sa
          --mock-llm (no llama-swap: stub replies, for testing), --clips N (fixed count), --clips-per-hour [N] (floor(VOD hours) * N, default 2),
          --manual (on-demand run, saves to "<date> - MANUAL"), --streamer NAME|@handle|URL, --topic NAME|any (optional; otherwise inferred from the video), --keywords a,b, --vod VIDEO_ID (force a source video), --creator kai|peanut (force creator), --force (redo stage),
          --layout auto|face|blur|crop (vertical layout; auto = split/avatar for cam overlays, face for streams with a face cam, blur otherwise),
-         --upload / --no-upload, --privacy private|unlisted|public, --schedule-hours N, --upload-dry-run
+         --upload / --no-upload, --privacy private|unlisted|public, --schedule-hours N, --max-uploads N, --queue-order round_robin|fifo, --upload-dry-run
 
 The LLM is only used for judgment calls (moment picking, titles, facecam box, QA) and must answer
 in strict JSON; everything else is deterministic code. Final stdout line: RESULT {json}.
@@ -26,6 +29,7 @@ sys.path.insert(0, BIN)
 import llm as llmmod           # noqa: E402
 import render as R             # noqa: E402
 import signals                 # noqa: E402
+import youtube_queue as YQ     # noqa: E402
 import youtube_upload as YT    # noqa: E402
 
 ROOT = os.path.dirname(BIN)
@@ -193,7 +197,7 @@ class Ctx:
     def __init__(self, cfg, args):
         self.cfg = cfg; self.args = args
         self.root = cfg["work_root"]
-        readonly = getattr(args, "cmd", None) in ("check", "status", "yt_auth", "yt_status")
+        readonly = getattr(args, "cmd", None) in ("check", "status", "yt_auth", "yt_status", "queue_status", "upload_queue", "enqueue")
         if not readonly:
             for d in ("state", "logs", "work", "models"):
                 os.makedirs(f"{self.root}/{d}", exist_ok=True)
@@ -2104,25 +2108,52 @@ def st_deliver(ctx):
     good = [p for p in ctx.run["picks"] if p.get("render") and os.path.exists(p["render"]["out"]) and not p.get("qa", {}).get("spec_errors")]
     if not good:
         raise RuntimeError("NOTHING_TO_DELIVER: no clip rendered and passed spec checks")
-    od = output_dir(ctx); os.makedirs(od, exist_ok=True)
-    keep = {p["title"] for p in good}
-    for old in ctx.run.get("delivered") or []:  # a re-title/re-render renames files: remove the previous delivery's stale copies
-        if old not in keep:
-            for root, _, fs in os.walk(od):
-                if f"{old}.mp4" in fs:
-                    os.remove(os.path.join(root, f"{old}.mp4")); ctx.log(f"  removed stale delivered file: {old}.mp4")
+    yt_cfg = YT.resolve_youtube_cfg(ctx.cfg, ctx.root)
+    use_managed = (
+        bool(yt_cfg.get("managed_storage", True))
+        and not ctx.args.mock_llm
+        and not getattr(ctx.args, "output_root", None)
+    )
     good.sort(key=lambda p: int(p["n"]) if str(p["n"]).isdigit() else 0)
-    bs = int(ctx.cfg.get("deliver_batch_size", 5) or 0)
-    batches = [good[i:i + bs] for i in range(0, len(good), bs)] if bs > 0 else [good]
-    for bi, batch in enumerate(batches, 1):
-        bd = os.path.join(od, f"Batch {bi}") if bs > 0 else od
-        os.makedirs(bd, exist_ok=True)
-        for p in batch:
-            shutil.copy2(p["render"]["out"], os.path.join(bd, os.path.basename(p["render"]["out"])))
-        with open(os.path.join(bd, "Descriptions & Hashtags.txt"), "w") as f:
-            f.write(descriptions_text(batch))
-    ctx.run["batches"] = len(batches) if bs > 0 else 0
-    ctx.run["delivered_to"] = od; ctx.run["delivered"] = [p["title"] for p in good]
+    keep = {p["title"] for p in good}
+
+    if use_managed:
+        od = os.path.join(yt_cfg["staging_dir"], ctx.run_id)
+        os.makedirs(od, exist_ok=True)
+        for old in ctx.run.get("delivered") or []:
+            if old not in keep:
+                old_p = os.path.join(od, f"{old}.mp4")
+                if os.path.exists(old_p):
+                    os.remove(old_p); ctx.log(f"  removed stale staged file: {old}.mp4")
+        for p in good:
+            shutil.copy2(p["render"]["out"], os.path.join(od, os.path.basename(p["render"]["out"])))
+        ctx.run["batches"] = 0
+        ctx.run["delivered_to"] = od
+        ctx.run["delivered"] = [p["title"] for p in good]
+        ctx.run["managed_storage"] = True
+        bs = 0
+    else:
+        if ctx.run.get("managed_storage"):
+            ctx.run.pop("delivered_to", None)
+            ctx.run.pop("managed_storage", None)
+        od = output_dir(ctx); os.makedirs(od, exist_ok=True)
+        for old in ctx.run.get("delivered") or []:  # a re-title/re-render renames files: remove the previous delivery's stale copies
+            if old not in keep:
+                for root, _, fs in os.walk(od):
+                    if f"{old}.mp4" in fs:
+                        os.remove(os.path.join(root, f"{old}.mp4")); ctx.log(f"  removed stale delivered file: {old}.mp4")
+        bs = int(ctx.cfg.get("deliver_batch_size", 5) or 0)
+        batches = [good[i:i + bs] for i in range(0, len(good), bs)] if bs > 0 else [good]
+        for bi, batch in enumerate(batches, 1):
+            bd = os.path.join(od, f"Batch {bi}") if bs > 0 else od
+            os.makedirs(bd, exist_ok=True)
+            for p in batch:
+                shutil.copy2(p["render"]["out"], os.path.join(bd, os.path.basename(p["render"]["out"])))
+            with open(os.path.join(bd, "Descriptions & Hashtags.txt"), "w") as f:
+                f.write(descriptions_text(batch))
+        ctx.run["batches"] = len(batches) if bs > 0 else 0
+        ctx.run["delivered_to"] = od; ctx.run["delivered"] = [p["title"] for p in good]
+
     v = ctx.run["vod"]
     if ctx.args.mock_llm:
         ctx.log("  (mock run: not recording the VOD in used_videos.txt)")
@@ -2132,14 +2163,27 @@ def st_deliver(ctx):
             if ctx.run.get("manual"):
                 kind = f"manual-{kind}"  # tag manual runs in used_videos.txt
             f.write(f"{v['id']} {kind} {ctx.run['date']}\n")
-    summ = [f"# Clips {ctx.run_id}", f"Folder: {od}", f"Source VOD: {v['url']} ({v.get('title')})", f"Clips: {len(good)}" + (f" in {ctx.run['batches']} batch folders of {bs}" if ctx.run.get("batches") else "")]
+    loc_label = f"Managed staging: {od}" if use_managed else f"Folder: {od}"
+    summ = [f"# Clips {ctx.run_id}", loc_label, f"Source VOD: {v['url']} ({v.get('title')})", f"Clips: {len(good)}" + (f" in {ctx.run['batches']} batch folders of {bs}" if ctx.run.get("batches") else "")]
     summ += [f"- {p['title']}" for p in good]
     summ += [f"Issues: {'; '.join(ctx.run['issues']) or 'none'}", "Space the posts out across the day."]
     with open(f"{ctx.root}/logs/{ctx.run_id}.summary.md", "w") as f:
         f.write("\n".join(summ) + "\n")
     ctx.log("\n".join(summ))
     if ctx.cfg.get("notify", True):
-        notify("Clips ready", f"{len(good)} clips in {od}")
+        if use_managed:
+            notify("Clips queued", f"{len(good)} clip(s) staged for YouTube upload")
+        else:
+            notify("Clips ready", f"{len(good)} clips in {od}")
+    if not ctx.args.mock_llm and yt_cfg.get("auto_enqueue", True):
+        eq = YQ.enqueue_run_clips(ctx.root, ctx.run, yt_cfg)
+        summary = YQ.plan_upload_batches(YQ.load_queue(yt_cfg["queue_path"]), yt_cfg)
+        qu = summary["quota"]
+        ctx.log(
+            f"  upload queue: +{eq['added']} added, {eq['updated']} updated "
+            f"({eq['total_pending']} pending; {qu['remaining_today']}/{qu['daily_limit']} slots left today)"
+        )
+        ctx.log(f"  {summary['instruction']}")
 
 
 # ----------------------------------------------------------------------------- stage: upload (YouTube Shorts)
@@ -2180,84 +2224,58 @@ def st_upload(ctx):
         raise RuntimeError(f"NOTHING_TO_UPLOAD: no eligible clips matched --only {only_raw}")
 
     yt_cfg = YT.resolve_youtube_cfg(ctx.cfg, ctx.root)
-    privacy_override = getattr(ctx.args, "privacy", None)
-    sched_arg = getattr(ctx.args, "schedule_hours", None)
-    spacing_hours = float(sched_arg) if sched_arg is not None else float(yt_cfg.get("schedule_spacing_hours") or 0)
     force = bool(getattr(ctx.args, "force", False))
     dry_run = bool(getattr(ctx.args, "upload_dry_run", False))
 
-    pending = [(p, m) for p, m in targets if force or not (p.get("youtube") or {}).get("video_id")]
-    if not pending:
-        ctx.log("  all matching clips already uploaded to YouTube (use --force to re-upload)")
-        ctx.run["uploaded"] = [p["youtube"] for p, _ in eligible if (p.get("youtube") or {}).get("video_id")]
-        ctx.save()
-        return not any(not (p.get("youtube") or {}).get("video_id") for p, _ in eligible)
+    eq = YQ.enqueue_run_clips(ctx.root, ctx.run, yt_cfg, only=only, force=force)
+    if eq["added"] or eq["updated"]:
+        ctx.log(f"  queue synced: +{eq['added']} added, {eq['updated']} updated ({eq['total_pending']} pending total)")
 
-    max_per_run = int(yt_cfg.get("max_uploads_per_run") or 6)
-    partial = False
-    if len(pending) > max_per_run:
-        ctx.log(
-            f"  capping upload batch to {max_per_run} of {len(pending)} clips "
-            f"(youtube.max_uploads_per_run={max_per_run}; re-run `upload --run {ctx.run_id}` for the rest)"
-        )
-        pending = pending[:max_per_run]
-        partial = True
+    auto_drain_all = (ctx.args.cmd == "all" and yt_cfg.get("auto_drain_on_all", True) and not only)
+    run_id_filter = None if auto_drain_all else ctx.run_id
+    only_filter = None if auto_drain_all else only
 
-    sched_times = YT.compute_schedule_times(
-        len(pending),
-        spacing_hours,
-        delay_minutes=yt_cfg.get("schedule_delay_minutes", 30),
+    res = YQ.drain_queue(
+        ctx.cfg,
+        ctx.root,
+        run_id_filter=run_id_filter,
+        only_filter=only_filter,
+        max_count=getattr(ctx.args, "max_uploads", None),
+        privacy_override=getattr(ctx.args, "privacy", None),
+        schedule_hours_override=getattr(ctx.args, "schedule_hours", None),
+        order_override=getattr(ctx.args, "queue_order", None),
+        dry_run=dry_run,
+        ignore_paused=(ctx.args.cmd == "upload"),
+        force_reupload=force,
+        log=ctx.log,
     )
-    vod_info = ctx.run.get("vod")
 
     if dry_run:
-        ctx.log(f"  upload dry-run ({len(pending)} clip(s); no API calls will be made):")
-        for (p, mp4), pub_at in zip(pending, sched_times):
-            body, notify_subs = YT.build_video_metadata(
-                p, yt_cfg, vod_info=vod_info, publish_at=pub_at, privacy_override=privacy_override
-            )
-            snip, st = body["snippet"], body["status"]
-            mb = os.path.getsize(mp4) / (1024 * 1024)
-            sched_str = f" publishAt={st['publishAt']}" if st.get("publishAt") else ""
-            ctx.log(
-                f"    [{p.get('n', '?')}] {os.path.basename(mp4)} ({mb:.1f} MB) -> "
-                f"title={snip['title']!r} privacy={st['privacyStatus']}{sched_str} "
-                f"tags={len(snip.get('tags') or [])} notify={notify_subs}"
-            )
         return False
 
-    access_token, _ = YT.get_valid_access_token(yt_cfg["client_secrets_path"], yt_cfg["token_path"])
-    uploaded_now = []
-    for (p, mp4), pub_at in zip(pending, sched_times):
-        body, notify_subs = YT.build_video_metadata(
-            p, yt_cfg, vod_info=vod_info, publish_at=pub_at, privacy_override=privacy_override
-        )
-        mb = os.path.getsize(mp4) / (1024 * 1024)
-        sched_note = f" (scheduled {pub_at})" if pub_at else ""
-        ctx.log(
-            f"  uploading clip {p.get('n', '?')} ({mb:.1f} MB, {body['status']['privacyStatus']}{sched_note}): "
-            f"{body['snippet']['title']!r}"
-        )
-        try:
-            res = YT.upload_video(access_token, mp4, body, notify_subscribers=notify_subs, log=ctx.log)
-        except YT.YouTubeQuotaError as e:
-            ctx.log(f"  QUOTA LIMIT: {e}")
-            ctx.issue(f"YouTube upload quota reached after {len(uploaded_now)} upload(s): {e}")
-            ctx.run["uploaded"] = [x["youtube"] for x, _ in eligible if (x.get("youtube") or {}).get("video_id")]
-            ctx.save()
-            raise
+    # Mirror any uploads back onto ctx.run in memory before run_stage calls ctx.save()
+    by_clip = {
+        str(it.get("clip_n") or "").zfill(2): it["youtube"]
+        for it in (res.get("uploaded_items") or [])
+        if it.get("run_id") == ctx.run_id and it.get("youtube")
+    }
+    if by_clip:
+        for p in picks:
+            cn = str(p.get("n") or "").zfill(2)
+            if cn in by_clip:
+                p["youtube"] = by_clip[cn]
+    elif force:
+        for p, _ in targets:
+            p.pop("youtube", None)
+    ctx.run["uploaded"] = [p["youtube"] for p, _ in eligible if (p.get("youtube") or {}).get("video_id")]
+    ctx.save()
 
-        p["youtube"] = res
-        uploaded_now.append(res)
-        ctx.run["uploaded"] = [x["youtube"] for x, _ in eligible if (x.get("youtube") or {}).get("video_id")]
-        ctx.save()
-        ctx.log(f"  uploaded clip {p.get('n', '?')} -> {res['url']} (Studio: {res['studio_url']})")
-
-    if ctx.cfg.get("notify", True) and uploaded_now:
-        notify("YouTube Shorts uploaded", f"Uploaded {len(uploaded_now)} Short(s) for {ctx.run_id}")
+    if ctx.cfg.get("notify", True) and res.get("uploaded_count", 0) > 0:
+        bid = (res.get("batch") or {}).get("batch_id") or ""
+        notify("YouTube Shorts uploaded", f"Uploaded {res['uploaded_count']} Short(s) ({bid})")
 
     still_pending = any(not (p.get("youtube") or {}).get("video_id") for p, _ in eligible)
-    return not (partial or still_pending)
+    return not (bool(only) or still_pending)
 
 
 # ----------------------------------------------------------------------------- check / example
@@ -2302,6 +2320,13 @@ def cmd_check(ctx):
     else:
         detail = yt_st.get("error") or ("credentials saved, sign-in needed" if yt_st["has_client_secrets"] else "not configured (optional)")
         print(f"youtube : {detail} (auto_upload=off)")
+    yt_cfg = YT.resolve_youtube_cfg(ctx.cfg, ctx.root)
+    q_sum = YQ.plan_upload_batches(YQ.load_queue(yt_cfg["queue_path"]), yt_cfg)
+    q_qu = q_sum["quota"]
+    print(
+        f"yt_queue: {q_sum['counts']['pending']} pending, "
+        f"{q_qu['used_today']}/{q_qu['daily_limit']} used today (resets in {q_qu['human_until_reset']})"
+    )
     print(f"output  : {ctx.cfg['output_root']}")
     return ok
 
@@ -2376,7 +2401,10 @@ def reset_after(ctx, name):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["check", "all", "status", "render_example", "retitle", "retrim", "yt_auth", "yt_status"] + STAGES)
+    ap.add_argument("cmd", choices=[
+        "check", "all", "status", "render_example", "retitle", "retrim",
+        "yt_auth", "yt_status", "upload_queue", "queue_status", "enqueue",
+    ] + STAGES)
     ap.add_argument("file", nargs="?")
     ap.add_argument("--config", default=os.path.join(ROOT, "config.json"))
     ap.add_argument("--run"); ap.add_argument("--new", action="store_true")
@@ -2401,6 +2429,8 @@ def main():
     ap.add_argument("--no-upload", action="store_true", help="skip YouTube upload during `all` (even if youtube.enabled is true)")
     ap.add_argument("--privacy", choices=list(YT.PRIVACY_MODES), default=None, help="override YouTube upload privacy status (private|unlisted|public)")
     ap.add_argument("--schedule-hours", type=float, default=None, help="override YouTube publishAt spacing in hours (0 = immediate)")
+    ap.add_argument("--max-uploads", type=int, default=None, help="cap uploads in this batch (defaults to remaining daily quota / max_uploads_per_run)")
+    ap.add_argument("--queue-order", choices=list(YT.QUEUE_ORDERS), default=None, help="queue batch ordering: round_robin or fifo")
     ap.add_argument("--upload-dry-run", action="store_true", help="preview YouTube upload metadata without uploading")
     ap.add_argument("--output-root", help="override config output_root (testing)")
     a = ap.parse_args()
@@ -2413,7 +2443,7 @@ def main():
     if (a.streamer or a.topic or a.keywords or a.any_length or a.min_minutes is not None) and not a.run:
         a.manual = True  # a custom streamer/topic is always an on-demand run
     ctx = Ctx(cfg, a)
-    if a.cmd not in ("check", "status", "yt_auth", "yt_status") and (
+    if a.cmd not in ("check", "status", "yt_auth", "yt_status", "queue_status", "upload_queue", "enqueue") and (
             a.streamer or a.topic or a.keywords or a.layout or a.any_length or a.min_minutes is not None or a.max_age_days is not None or ctx.run.get("overrides")):
         apply_overrides(ctx)
     result = {"run_id": ctx.run_id, "ok": False}
@@ -2430,6 +2460,73 @@ def main():
             yt_st = YT.get_connection_status(cfg, ctx.root, verify_live=True)
             print(json.dumps(yt_st, indent=2))
             result["ok"] = True; result["youtube"] = yt_st; code = 0
+        elif a.cmd == "queue_status":
+            yt_cfg = YT.resolve_youtube_cfg(cfg, ctx.root)
+            yt_st = YT.get_connection_status(cfg, ctx.root, verify_live=False)
+            q_data = YQ.load_queue(yt_cfg["queue_path"])
+            summary = YQ.plan_upload_batches(q_data, yt_cfg, connected=yt_st["connected"])
+            qu = summary["quota"]
+            print(
+                f"Quota ({qu['pt_date']} PT): {qu['used_today']}/{qu['daily_limit']} used, "
+                f"{qu['remaining_today']} remaining (resets in {qu['human_until_reset']})"
+            )
+            print(
+                f"Queue ({summary['order_mode']}, {'PAUSED' if summary['paused'] else 'active'}): "
+                f"{summary['counts']['pending']} pending, {summary['counts']['uploaded']} uploaded, "
+                f"{summary['counts']['failed']} failed, {summary['counts']['skipped']} skipped"
+            )
+            print(f"Instruction: {summary['instruction']}")
+            for b in summary["plan"]:
+                print(f"  {b['label']} ({b['count']} clip(s)):")
+                for it in b["items"]:
+                    miss = " [FILE MISSING]" if not it["file_exists"] else ""
+                    print(f"    - [{it['id']}] ({it['creator'] or 'custom'}) {it['title']}{miss}")
+            result["ok"] = True; result["queue"] = summary; code = 0
+        elif a.cmd == "enqueue":
+            if not ctx.run.get("picks"):
+                raise RuntimeError(f"run {ctx.run_id} has no picks to enqueue")
+            yt_cfg = YT.resolve_youtube_cfg(cfg, ctx.root)
+            only = set(x.strip().zfill(2) for x in a.only.split(",")) if a.only else None
+            eq = YQ.enqueue_run_clips(ctx.root, ctx.run, yt_cfg, only=only, force=a.force)
+            summary = YQ.plan_upload_batches(YQ.load_queue(yt_cfg["queue_path"]), yt_cfg)
+            print(
+                f"Enqueued {ctx.run_id}: +{eq['added']} added, {eq['updated']} updated, "
+                f"{eq['skipped_uploaded']} already uploaded ({eq['total_pending']} pending total)"
+            )
+            print(f"Instruction: {summary['instruction']}")
+            result["ok"] = True; result["enqueued"] = eq; result["queue"] = summary; code = 0
+        elif a.cmd == "upload_queue":
+            only = set(x.strip().zfill(2) for x in a.only.split(",")) if a.only else None
+            res = YQ.drain_queue(
+                cfg,
+                ctx.root,
+                run_id_filter=a.run,
+                only_filter=only,
+                max_count=a.max_uploads,
+                privacy_override=a.privacy,
+                schedule_hours_override=a.schedule_hours,
+                order_override=a.queue_order,
+                dry_run=a.upload_dry_run,
+                ignore_paused=False,
+                force_reupload=a.force,
+            )
+            if cfg.get("notify", True) and res.get("uploaded_count", 0) > 0:
+                bid = (res.get("batch") or {}).get("batch_id") or ""
+                notify("YouTube Shorts uploaded", f"Uploaded {res['uploaded_count']} Short(s) ({bid})")
+            yt_urls = [it["youtube"]["url"] for it in (res.get("uploaded_items") or []) if it.get("youtube")]
+            result.update({
+                "ok": True,
+                "batch": res.get("batch"),
+                "clips_uploaded": res.get("uploaded_count", 0),
+                "youtube_urls": yt_urls,
+                "deferred_count": res.get("deferred_count", 0),
+                "quota": res.get("quota"),
+                "instruction": (res.get("plan") or {}).get("instruction"),
+                "quota_exhausted": bool(res.get("quota_exhausted")),
+                "quota_hit": bool(res.get("quota_hit")),
+                "paused": bool(res.get("paused")),
+            })
+            code = 0
         elif a.cmd == "retrim":
             # re-trim cuts to complete beats, then retitle; afterwards re-run layout/render/qa/deliver (or `all`)
             if not ctx.run.get("picks") or not ctx.run.get("fetch"):

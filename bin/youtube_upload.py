@@ -37,11 +37,13 @@ YT_CHANNELS_URL = "https://www.googleapis.com/youtube/v3/channels"
 YT_UPLOAD_URL = "https://www.googleapis.com/upload/youtube/v3/videos"
 
 PRIVACY_MODES = ("private", "unlisted", "public")
+QUEUE_ORDERS = ("round_robin", "fifo")
 
 DEFAULT_YOUTUBE_CFG = {
     "enabled": False,
     "client_secrets_path": "state/youtube_client_secret.json",
     "token_path": "state/youtube_token.json",
+    "queue_path": "state/upload_queue.json",
     "privacy_status": "private",
     "category_id": "20",
     "made_for_kids": False,
@@ -52,6 +54,13 @@ DEFAULT_YOUTUBE_CFG = {
     "notify_subscribers": True,
     "default_language": "en",
     "max_uploads_per_run": 6,
+    "auto_enqueue": True,
+    "auto_drain_on_all": True,
+    "daily_upload_limit": 6,
+    "queue_order": "round_robin",
+    "managed_storage": True,
+    "auto_cleanup_after_upload": True,
+    "delete_files_on_remove": True,
 }
 
 SETTINGS_KEYS = (
@@ -66,6 +75,13 @@ SETTINGS_KEYS = (
     "notify_subscribers",
     "default_language",
     "max_uploads_per_run",
+    "auto_enqueue",
+    "auto_drain_on_all",
+    "daily_upload_limit",
+    "queue_order",
+    "managed_storage",
+    "auto_cleanup_after_upload",
+    "delete_files_on_remove",
 )
 
 
@@ -120,11 +136,25 @@ def resolve_youtube_cfg(cfg, work_root):
         merged["max_uploads_per_run"] = max(1, int(merged.get("max_uploads_per_run", 6) or 6))
     except (TypeError, ValueError):
         merged["max_uploads_per_run"] = 6
+    merged["auto_enqueue"] = bool(merged.get("auto_enqueue", True))
+    merged["auto_drain_on_all"] = bool(merged.get("auto_drain_on_all", True))
+    try:
+        merged["daily_upload_limit"] = max(1, int(merged.get("daily_upload_limit", 6) or 6))
+    except (TypeError, ValueError):
+        merged["daily_upload_limit"] = 6
+    qorder = str(merged.get("queue_order") or "round_robin").strip().lower()
+    merged["queue_order"] = qorder if qorder in QUEUE_ORDERS else "round_robin"
+    merged["managed_storage"] = bool(merged.get("managed_storage", True))
+    merged["auto_cleanup_after_upload"] = bool(merged.get("auto_cleanup_after_upload", True))
+    merged["delete_files_on_remove"] = bool(merged.get("delete_files_on_remove", True))
 
     merged["client_secrets_path_raw"] = str(merged.get("client_secrets_path") or DEFAULT_YOUTUBE_CFG["client_secrets_path"])
     merged["token_path_raw"] = str(merged.get("token_path") or DEFAULT_YOUTUBE_CFG["token_path"])
+    merged["queue_path_raw"] = str(merged.get("queue_path") or DEFAULT_YOUTUBE_CFG["queue_path"])
     merged["client_secrets_path"] = _resolve_path(merged["client_secrets_path_raw"], work_root)
     merged["token_path"] = _resolve_path(merged["token_path_raw"], work_root)
+    merged["queue_path"] = _resolve_path(merged["queue_path_raw"], work_root)
+    merged["staging_dir"] = os.path.abspath(os.path.join(work_root, "state", "queued_clips"))
     return merged
 
 

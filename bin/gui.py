@@ -27,15 +27,20 @@ ROOT = os.path.dirname(BIN)
 if BIN not in sys.path:
     sys.path.insert(0, BIN)
 import llm as llmmod  # noqa: E402
+import youtube_queue as YQ  # noqa: E402
 import youtube_upload as YT  # noqa: E402
 
 DEFAULT_CONFIG = os.path.join(ROOT, "config.json")
 HTML_PATH = os.path.join(BIN, "gui.html")
 
 STAGES = ["find_vod", "fetch", "pick", "download", "layout", "render", "qa", "deliver", "upload"]
-COMMANDS = ["all", "check", "status", "render_example", "retitle", "retrim", "yt_auth", "yt_status"] + STAGES
+COMMANDS = [
+    "all", "check", "status", "render_example", "retitle", "retrim",
+    "yt_auth", "yt_status", "upload_queue", "queue_status", "enqueue",
+] + STAGES
 LAYOUT_MODES = ["auto", "smart", "face", "blur", "crop"]
 PRIVACY_MODES = list(YT.PRIVACY_MODES)
+QUEUE_ORDERS = list(YT.QUEUE_ORDERS)
 MAX_LOG_LINES = 15000
 
 OAUTH_LOCK = threading.Lock()
@@ -372,6 +377,17 @@ def build_command(payload):
 
     if bool(payload.get("upload_dry_run")):
         args.append("--upload-dry-run")
+
+    max_uploads_raw = payload.get("max_uploads")
+    if max_uploads_raw is not None and str(max_uploads_raw).strip() != "":
+        mu = _parse_positive_int(max_uploads_raw, "--max-uploads")
+        args.extend(["--max-uploads", str(mu)])
+
+    q_order = str(payload.get("queue_order") or "").strip().lower()
+    if q_order:
+        if q_order not in QUEUE_ORDERS:
+            raise ValueError(f"Invalid queue_order '{q_order}'. Must be one of: {', '.join(QUEUE_ORDERS)}")
+        args.extend(["--queue-order", q_order])
 
     output_root_val = str(payload.get("output_root") or "").strip()
     if output_root_val:
@@ -997,6 +1013,29 @@ class GUIHandler(BaseHTTPRequestHandler):
         st["redirect_uri"] = self._redirect_uri()
         return st
 
+    def _youtube_queue_payload(self, config_param=None):
+        config_path, cfg, work_root, _, _, config_error = _load_cfg_and_roots(config_param)
+        yt_cfg = YT.resolve_youtube_cfg(cfg, work_root)
+        st = YT.get_connection_status(cfg, work_root, verify_live=False)
+        q_data = YQ.load_queue(yt_cfg["queue_path"])
+        summary = YQ.plan_upload_batches(q_data, yt_cfg, connected=st["connected"])
+        storage = YQ.compute_storage_stats(q_data, yt_cfg, work_root)
+        plist_path = os.path.expanduser("~/Library/LaunchAgents/com.clippipeline.upload-queue.plist")
+        return {
+            "ok": True,
+            "config_path": config_path,
+            "config_error": config_error,
+            "queue_path": yt_cfg["queue_path"],
+            "connected": st["connected"],
+            "launchd_installed": os.path.exists(plist_path),
+            "managed_storage": yt_cfg["managed_storage"],
+            "delete_files_on_remove": yt_cfg["delete_files_on_remove"],
+            "storage": storage,
+            **summary,
+            "items": q_data.get("items") or [],
+            "batches": (q_data.get("batches") or [])[-15:],
+        }
+
     def _handle_oauth_callback(self, qs):
         err = (qs.get("error") or [""])[0]
         err_desc = (qs.get("error_description") or [""])[0]
@@ -1101,6 +1140,11 @@ class GUIHandler(BaseHTTPRequestHandler):
             self._send_json(200, self._youtube_status_payload(cfg_param, verify_live=verify_live))
             return
 
+        if path == "/api/youtube/queue":
+            cfg_param = (qs.get("config") or [None])[0]
+            self._send_json(200, self._youtube_queue_payload(cfg_param))
+            return
+
         if path == "/api/youtube/oauth/callback":
             self._handle_oauth_callback(qs)
             return
@@ -1190,6 +1234,25 @@ class GUIHandler(BaseHTTPRequestHandler):
                     yt_section["max_uploads_per_run"] = _parse_positive_int(
                         incoming["max_uploads_per_run"], "max_uploads_per_run"
                     )
+                if "auto_enqueue" in incoming:
+                    yt_section["auto_enqueue"] = bool(incoming["auto_enqueue"])
+                if "auto_drain_on_all" in incoming:
+                    yt_section["auto_drain_on_all"] = bool(incoming["auto_drain_on_all"])
+                if "daily_upload_limit" in incoming:
+                    yt_section["daily_upload_limit"] = _parse_positive_int(
+                        incoming["daily_upload_limit"], "daily_upload_limit"
+                    )
+                if "queue_order" in incoming:
+                    qo = str(incoming["queue_order"] or "").strip().lower()
+                    if qo not in QUEUE_ORDERS:
+                        raise ValueError(f"queue_order must be one of: {', '.join(QUEUE_ORDERS)}")
+                    yt_section["queue_order"] = qo
+                if "managed_storage" in incoming:
+                    yt_section["managed_storage"] = bool(incoming["managed_storage"])
+                if "auto_cleanup_after_upload" in incoming:
+                    yt_section["auto_cleanup_after_upload"] = bool(incoming["auto_cleanup_after_upload"])
+                if "delete_files_on_remove" in incoming:
+                    yt_section["delete_files_on_remove"] = bool(incoming["delete_files_on_remove"])
 
                 cfg["youtube"] = yt_section
                 tmp = f"{config_path}.{os.getpid()}.tmp"
@@ -1243,6 +1306,68 @@ class GUIHandler(BaseHTTPRequestHandler):
                 st = self._youtube_status_payload(config_path, verify_live=False)
                 st["removed"] = removed
                 self._send_json(200, st)
+            except Exception as e:
+                self._send_json(400, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/youtube/queue/enqueue":
+            try:
+                payload = self._read_json_body()
+                config_param = payload.get("config")
+                config_path, cfg, work_root, _, _, config_error = _load_cfg_and_roots(config_param)
+                if config_error:
+                    raise ValueError(config_error)
+                run_id = str(payload.get("run_id") or "").strip()
+                if not run_id:
+                    raise ValueError("run_id is required")
+                run_path = os.path.join(work_root, "work", run_id, "run.json")
+                if not os.path.exists(run_path):
+                    raise ValueError(f"Run not found: {run_id}")
+                with open(run_path, "r", encoding="utf-8") as f:
+                    run_data = json.load(f)
+                yt_cfg = YT.resolve_youtube_cfg(cfg, work_root)
+                only_raw = str(payload.get("only") or "").strip()
+                only = {x.strip().zfill(2) for x in only_raw.split(",") if x.strip()} if only_raw else None
+                eq = YQ.enqueue_run_clips(
+                    work_root, run_data, yt_cfg, only=only, force=bool(payload.get("force"))
+                )
+                out = self._youtube_queue_payload(config_path)
+                out["enqueued"] = eq
+                self._send_json(200, out)
+            except Exception as e:
+                self._send_json(400, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/youtube/queue/action":
+            try:
+                payload = self._read_json_body()
+                config_param = payload.get("config")
+                config_path, cfg, work_root, _, output_root, config_error = _load_cfg_and_roots(config_param)
+                if config_error:
+                    raise ValueError(config_error)
+                yt_cfg = YT.resolve_youtube_cfg(cfg, work_root)
+                action = str(payload.get("action") or "").strip()
+                delete_files = (
+                    bool(payload["delete_files"])
+                    if "delete_files" in payload
+                    else bool(yt_cfg.get("delete_files_on_remove", True))
+                )
+                cleanup_stats = {}
+                YQ.mutate_queue(
+                    yt_cfg["queue_path"],
+                    action,
+                    item_id=payload.get("item_id"),
+                    item_ids=payload.get("item_ids"),
+                    batch_id=payload.get("batch_id"),
+                    run_id=payload.get("run_id"),
+                    delete_files=delete_files,
+                    work_root=work_root,
+                    output_root=output_root,
+                    cleanup_stats=cleanup_stats,
+                )
+                out = self._youtube_queue_payload(config_path)
+                out["cleanup"] = cleanup_stats
+                self._send_json(200, out)
             except Exception as e:
                 self._send_json(400, {"ok": False, "error": str(e)})
             return
