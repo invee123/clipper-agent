@@ -96,6 +96,36 @@ def parse_live_chat(path, vod_dur=None, bin_s=5.0):
     return {"bin_s": bin_s, "bins": bins, "total_msgs": total}
 
 
+def _score_audio_rms(rms_db, bin_s=1.0):
+    """Compute headroom-aware loudness baseline, scale, and spike list from per-bin RMS dB values."""
+    arr = np.array(rms_db, dtype=np.float64)
+    active = arr[arr > -60.0]
+    if len(active) == 0:
+        active = arr if len(arr) else np.array([-60.0])
+    med = float(np.median(active))
+    mad = float(np.median(np.abs(active - med)))
+    sym_scale = max(mad * 1.4826, 2.0)
+    p95 = float(np.percentile(active, 95))
+    up_scale = max((p95 - med) / 1.645, 1.5)
+    # Use the tighter upper-tail scale when mastered/compressed audio sits near ceiling.
+    scale = min(sym_scale, up_scale)
+
+    spikes = []
+    for idx, db in enumerate(rms_db):
+        z = (db - med) / scale
+        if z >= 1.8 and db > -40.0:
+            spikes.append({"t": round(idx * bin_s, 2), "db": round(db, 1), "z": round(float(z), 2)})
+
+    return {
+        "bin_s": bin_s,
+        "rms_db": [round(float(x), 1) for x in rms_db],
+        "median_db": round(med, 1),
+        "mad_db": round(mad, 2),
+        "scale_db": round(scale, 2),
+        "spikes": spikes,
+    }
+
+
 def extract_audio_energy(audio_path, bin_s=1.0):
     """Compute per-bin RMS dB and loud-spike z-scores via streaming 8 kHz mono PCM."""
     sr = 8000
@@ -128,27 +158,7 @@ def extract_audio_energy(audio_path, bin_s=1.0):
         err = (stderr_b or b"").decode("utf-8", errors="ignore")[-300:]
         raise RuntimeError(f"audio energy extraction failed: {err}")
 
-    arr = np.array(rms_db, dtype=np.float64)
-    active = arr[arr > -60.0]
-    if len(active) == 0:
-        active = arr if len(arr) else np.array([-60.0])
-    med = float(np.median(active))
-    mad = float(np.median(np.abs(active - med)))
-    scale = max(mad * 1.4826, 2.0)
-
-    spikes = []
-    for idx, db in enumerate(rms_db):
-        z = (db - med) / scale
-        if z >= 1.8 and db > -40.0:
-            spikes.append({"t": round(idx * bin_s, 2), "db": round(db, 1), "z": round(float(z), 2)})
-
-    return {
-        "bin_s": bin_s,
-        "rms_db": [round(float(x), 1) for x in rms_db],
-        "median_db": round(med, 1),
-        "mad_db": round(mad, 2),
-        "spikes": spikes,
-    }
+    return _score_audio_rms(rms_db, bin_s=bin_s)
 
 
 def _max_audio_z(audio_prof, t0, t1):
@@ -157,7 +167,7 @@ def _max_audio_z(audio_prof, t0, t1):
     bin_s = float(audio_prof.get("bin_s") or 1.0)
     med = float(audio_prof.get("median_db", -30.0))
     mad = float(audio_prof.get("mad_db", 2.0))
-    scale = max(mad * 1.4826, 2.0)
+    scale = float(audio_prof["scale_db"]) if audio_prof.get("scale_db") is not None else max(mad * 1.4826, 2.0)
     rms = audio_prof["rms_db"]
     i0 = max(0, int(t0 // bin_s))
     i1 = min(len(rms), int(t1 // bin_s) + 1)
@@ -215,8 +225,8 @@ def build_hotspot_windows(
     chat_data=None,
     chapters=None,
     vod_dur=None,
-    max_windows=14,
-    window_s=150.0,
+    max_windows=20,
+    window_s=240.0,
     max_prompt_tokens=20000,
 ):
     """Score 10s buckets across signals and return top merged hotspot windows, or None if weak."""
@@ -264,7 +274,7 @@ def build_hotspot_windows(
             idx = min(n_buckets - 1, max(0, int(st // bucket_s)))
             scores[idx] += 0.35
 
-    has_strong_signal = bool(np.max(scores) >= 1.8)
+    has_strong_signal = bool(np.max(scores) >= 1.5)
     if not has_strong_signal:
         return None
 
@@ -279,7 +289,7 @@ def build_hotspot_windows(
     order = np.argsort(-sm)
     peaks = []
     for idx in order:
-        if sm[idx] < 1.2:
+        if sm[idx] < 0.8:
             break
         if any(abs(int(idx) - p[0]) < min_sep_bins for p in peaks):
             continue

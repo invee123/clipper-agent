@@ -25,7 +25,7 @@ Options: --run RUN_ID (resume that id exactly; a different --vod is not applied)
 The LLM is only used for judgment calls (moment picking, titles, facecam box, QA) and must answer
 in strict JSON; everything else is deterministic code. Final stdout line: RESULT {json}.
 """
-import argparse, datetime as dt, difflib, glob, json, os, re, shutil, subprocess, sys, time, traceback
+import argparse, datetime as dt, difflib, glob, json, math, os, re, shutil, subprocess, sys, time, traceback
 
 BIN = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BIN)
@@ -1137,9 +1137,20 @@ def music_frac(lines, s, e):
     return (sum(1 for x in win if x[2]) / len(win)) if win else 0.0
 
 
-def make_chunks(ctx, lines, tcs):
-    cfg = ctx.cfg["llm"]; span = cfg.get("chunk_minutes", 50) * 60
-    budget = cfg.get("max_prompt_tokens", 20000) - 3500  # instructions + comments + headroom
+def make_chunks(ctx, lines, tcs, chapters=None):
+    if not lines:
+        return []
+    lcfg = ctx.cfg["llm"]
+    max_span = lcfg.get("chunk_minutes", 50) * 60
+    short_span = lcfg.get("short_chunk_minutes", 12) * 60
+    mx = ctx.cfg.get("max_chunks", 20)
+    vdur = (lines[-1][0] - lines[0][0]) if len(lines) >= 2 else 0.0
+    if 0 < vdur <= max_span * 1.8:
+        n_want = max(1, min(mx, math.ceil(vdur / short_span)))
+        span = max(6 * 60, vdur / n_want + 1.0)
+    else:
+        span = max_span
+    budget = lcfg.get("max_prompt_tokens", 20000) - 3500  # instructions + comments + headroom
     chunks = []; cur = []; c0 = None
     for ln in lines:
         if c0 is None:
@@ -1155,7 +1166,10 @@ def make_chunks(ctx, lines, tcs):
         inside = [c for c in tcs if ch["start"] <= c["t"] < ch["end"]]
         ch["heat"] = len(inside) + sum(min(c["likes"], 50) for c in inside) / 25.0
         ch["comments"] = sorted(inside, key=lambda c: -c["likes"])[:25]
-    mx = ctx.cfg.get("max_chunks", 14)
+        ch["chapters"] = [
+            c["title"] for c in (chapters or [])
+            if c.get("title") and ch["start"] - 30 <= float(c.get("start", 0)) <= ch["end"]
+        ]
     if len(chunks) > mx:  # very long VOD: scan the chunks viewers talk about most
         keep = sorted(sorted(range(len(chunks)), key=lambda i: -chunks[i]["heat"])[:mx])
         ctx.log(f"  {len(chunks)} chunks > max_chunks {mx}; scanning hottest {mx}")
@@ -1182,31 +1196,53 @@ CHUNK_SCHEMA = {"type": "object", "properties": {"candidates": {"type": "array",
     "required": ["start", "end", "score", "why", "has_music_risk", "on_topic"]}}}, "required": ["candidates"]}
 
 
-def chunk_prompt(ctx, ch):
+def chunk_prompt(ctx, ch, max_cands=4):
     t = ctx.cfg["topic"]; c = ctx.cfg
+    stream = is_stream(ctx)
+    strict_music = bool(t.get("strict_music_filter", c.get("strict_music_filter", False)))
     com = "\n".join(f"- [{hms(x['t'])}] ({x['likes']} likes) {x['text']}" for x in ch["comments"]) or "(none)"
     about = t["name"] if t.get("name") and not t.get("pending") and not t.get("any") else None
     topic_line = (f"- be about {about} (on_topic=false if it is a different subject, just chatting, sponsor, intro/outro),"
                   if about else
                   "- be on the actual subject of this video (on_topic=false if it is just chatting, a sponsor, intro/outro),")
     chap_line = ("\nCHAPTERS IN THIS PART: " + "; ".join(ch["chapters"])) if ch.get("chapters") else ""
+    if stream:
+        drive_block = (
+            "- be driven by the creator (yelling, jokes, shock, panic, celebrating), not just background dialogue with no reaction.\n"
+            "  Plain cutscene or background dialogue with no creator reaction scores 4 or lower.\n"
+            'Great signals: sudden shouting or swearing, [SCREAM/PEAK], [CHAT SPIKE], "bro", "no way", "chat", laughing, a fail or a win, a ridiculous situation.'
+        )
+        times_label = "absolute stream times"
+    else:
+        drive_block = (
+            "- center on a clear stunt, failure/destruction, surprising reveal, bold claim immediately tested, comedy, or escalating tension.\n"
+            "  Purely slow exposition or sponsor reads with no payoff score 4 or lower.\n"
+            "Great signals: [LOUD], [SCREAM/PEAK], viewer comments with timestamps, sudden surprises, disbelief, or strong punchlines."
+        )
+        times_label = "absolute video times"
+    if strict_music:
+        music_line = f"- have NO music audible. {t.get('music_notes', '')} Set has_music_risk=true if there is any doubt."
+    else:
+        music_line = (
+            f"- avoid sustained licensed songs, in-game radio, or DJ/intro/outro music tracks (Content ID risk). "
+            f"{t.get('music_notes', '')} Set has_music_risk=true ONLY for sustained recognizable music/radio—"
+            f"NOT brief sound effects, engine noise, or a single stray [Music] tag."
+        )
     return f"""Below is part of an auto-generated transcript of {topic_phrase(ctx)}, from {hms(ch['start'])} to {hms(ch['end'])}.
 Lines are "[H:MM:SS] words". "[Music]" means music was playing.
 Tags like [LOUD], [SCREAM/PEAK], and [CHAT SPIKE xN] mark real audio volume spikes and live-chat bursts — strong clues that something big happened there.{chap_line}
 
-Find the 0-4 STRONGEST moments in this part that would make a viral ~{c['clip_target_s']}s vertical clip.
+Find the 0-{max_cands} STRONGEST moments in this part that would make a viral ~{c['clip_target_s']}s vertical clip.
 A moment must:
 {topic_line}
 - be a complete mini-story with a clear payoff: a big reaction, a twist, a reveal or a punchline,
 - grab attention in its first second,
-- be driven by the creator (yelling, jokes, shock, panic, celebrating), not just background dialogue with no reaction.
-  Plain cutscene or background dialogue with no creator reaction scores 4 or lower.
-Great signals: sudden shouting or swearing, [SCREAM/PEAK], [CHAT SPIKE], "bro", "no way", "chat", laughing, a fail or a win, a ridiculous situation.
-- have NO music audible. {t.get('music_notes', '')} Set has_music_risk=true if there is any doubt.
+{drive_block}
+{music_line}
 Viewer comments with timestamps are strong hints of great moments.
-If nothing here is genuinely strong, return an empty list. Quality over quantity.
+Surface all genuinely entertaining moments in this part (a separate ranking pass will select the final best clips); only return an empty list if this entire part is dull filler.
 
-start/end: "H:MM:SS" absolute stream times, end - start between 15 and 60 seconds (the editor will tighten it).
+start/end: "H:MM:SS" {times_label}, end - start between 15 and 60 seconds (the editor will tighten it).
 score: 1-10 (10 = would go viral).
 
 Reply with ONLY this JSON:
@@ -1219,12 +1255,13 @@ TRANSCRIPT:
 """ + "\n".join(ch["lines"])
 
 
-def validate_chunk(ch):
+def validate_chunk(ch, max_cands=4):
+    cap = max(6, max_cands + 2)
     def v(obj):
         if not isinstance(obj, dict) or not isinstance(obj.get("candidates"), list):
             raise ValueError('expected {"candidates": [...]}')
         good = []
-        for c in obj["candidates"][:6]:
+        for c in obj["candidates"][:cap]:
             try:
                 s, e = parse_t(c["start"]), parse_t(c["end"])
             except Exception:
@@ -1239,16 +1276,17 @@ def validate_chunk(ch):
     return v
 
 
-def mock_chunk(ch, lines, tcs, target):
+def mock_chunk(ch, lines, tcs, target, max_cands=4):
     """Heuristic stand-in for the model (test mode): comment hot spots + shouty transcript lines."""
     def fn():
         cand = []
+        cap = max(6, max_cands + 2)
         for c in ch["comments"][:3]:
             cand.append(c["t"])
         for t, txt, mus in lines:
             if ch["start"] <= t < ch["end"] and not mus and (txt.count("!") or re.search(r"\b(bro|yo|what|no way|oh my)\b", txt, re.I)):
                 cand.append(t)
-            if len(cand) >= 6:
+            if len(cand) >= cap:
                 break
         outl = []; last = -999
         for t in sorted(set(cand)):
@@ -1257,7 +1295,7 @@ def mock_chunk(ch, lines, tcs, target):
             last = t
             outl.append({"start": hms(max(ch["start"], t - 5)), "end": hms(max(ch["start"], t - 5) + target + 6),
                          "score": 7, "why": "mock pick", "has_music_risk": False, "on_topic": True})
-        return {"candidates": outl[:4]}
+        return {"candidates": outl[:max_cands]}
     return fn
 
 
@@ -1278,7 +1316,8 @@ def final_prompt(ctx, cands, lines, n, exclude_titles):
     for i, cd in enumerate(cands):
         ex = " ".join(x[1] for x in lines if cd["start"] - 3 <= x[0] <= cd["end"] + 3)[:450]
         vtxt = f" [visual {cd['visual_score']}/10: {cd['visual_note']}]" if cd.get("visual_score") is not None else ""
-        rows.append(f"#{i} [{hms(cd['start'])}-{hms(cd['end'])}] score {cd['score']}{vtxt}: {cd['why']}\n   transcript: {ex}")
+        mtxt = " [possible light background music]" if cd.get("soft_music_risk") else ""
+        rows.append(f"#{i} [{hms(cd['start'])}-{hms(cd['end'])}] score {cd['score']}{vtxt}{mtxt}: {cd['why']}\n   transcript: {ex}")
     tn = t['name']; anyt = bool(t.get("any") or t.get("pending"))
     good = list(TITLE_EXAMPLES)
     mention = ("" if anyt else f"\n    * Mention {tn} in about 1 of every 3 titles (end of the title reads best), never in all of them.")
@@ -1776,42 +1815,127 @@ def _load_fetch_json(path):
         return None
 
 
-def filter_candidates_by_score(allc, min_score=8, min_keep=2):
-    """Keep high-scoring candidates (>= min_score), relaxing once if too few remain."""
-    strong = [c for c in allc if c.get("score", 0) >= min_score]
-    if len(strong) >= min_keep:
-        return strong
-    relaxed = [c for c in allc if c.get("score", 0) >= min_score - 1]
-    return relaxed if relaxed else allc
+def filter_candidates_by_score(allc, min_score=7, min_keep=4, floor_score=5, log=None):
+    """Keep high-scoring candidates (>= min_score), stepping down toward floor_score until min_keep remain."""
+    if not allc:
+        return []
+    lo = min(min_score, floor_score)
+    kept = []
+    for thr in range(min_score, lo - 1, -1):
+        kept = [c for c in allc if c.get("score", 0) >= thr]
+        if len(kept) >= min_keep:
+            if thr < min_score and log:
+                log(f"  relaxed candidate min_score {min_score} -> {thr} ({len(kept)} candidates)")
+            return kept
+    if kept:
+        if lo < min_score and log:
+            log(f"  relaxed candidate min_score {min_score} -> {lo} ({len(kept)} candidates)")
+        return kept
+    return list(allc)
+
+
+def dedupe_candidates(cands):
+    """Drop weaker candidates whose interval overlaps >50% of the shorter interval with a stronger candidate."""
+    ordered = sorted(cands, key=lambda c: (-int(c.get("score") or 0), float(c.get("start") or 0)))
+    kept = []
+    for c in ordered:
+        cs, ce = float(c["start"]), float(c["end"])
+        cdur = max(1.0, ce - cs)
+        dup = False
+        for k in kept:
+            ks, ke = float(k["start"]), float(k["end"])
+            ov = min(ce, ke) - max(cs, ks)
+            if ov > 0 and ov / min(cdur, max(1.0, ke - ks)) > 0.5:
+                dup = True
+                break
+        if not dup:
+            kept.append(c)
+    return kept
+
+
+def _strict_music(ctx):
+    cfg = ctx.cfg
+    return bool((cfg.get("topic") or {}).get("strict_music_filter", cfg.get("strict_music_filter", False)))
+
+
+def _filter_raw_candidates(ctx, cands_dict, lines):
+    """Filter raw chunk candidates by topic and music risk (soft penalty when non-strict) and deduplicate."""
+    strict_music = _strict_music(ctx)
+    max_mf = 0.25 if strict_music else 0.35
+    out = []
+    for key in sorted(cands_dict, key=lambda k: float(str(k).removeprefix("bf_"))):
+        for c in cands_dict[key] or []:
+            mf = music_frac(lines, c["start"], c["end"])
+            if not c.get("on_topic", True) or mf > max_mf:
+                ctx.log(f"  drop {hms(c['start'])}: music_risk={c.get('has_music_risk')} on_topic={c.get('on_topic', True)} music_captions={mf:.0%}")
+                continue
+            item = dict(c)
+            if item.get("has_music_risk"):
+                if strict_music or mf > 0.15:
+                    ctx.log(f"  drop {hms(item['start'])}: music_risk=True strict={strict_music} music_captions={mf:.0%}")
+                    continue
+                item["score"] = max(1, int(item.get("score") or 5) - 1)
+                item["soft_music_risk"] = True
+                ctx.log(f"  soft music_risk penalty {hms(item['start'])}: score -> {item['score']} (music_captions={mf:.0%})")
+            out.append(item)
+    return dedupe_candidates(out)
+
+
+def _grab_prescore_frame(vurl, t_pt, fp):
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-ss", f"{max(0.0, t_pt):.2f}", "-i", vurl,
+         "-frames:v", "1", "-vf", "scale=360:-2", "-q:v", "4", fp],
+        check=True, timeout=45,
+    )
 
 
 def visual_prescore_candidates(ctx, allc, max_check=12):
     """Grab 3 quick frames per top candidate from the stream URL and ask the vision model to score visual entertainment."""
-    vurl = None
-    for cl in clients(ctx.cfg):
-        urls = direct_urls(ctx, cl)
-        if urls:
-            vurl = urls[0]
-            break
-    if not vurl:
-        return allc
+    tried = ctx.run.setdefault("dl_urls", {})
     pre_dir = f"{ctx.wdir}/prescore"
     os.makedirs(pre_dir, exist_ok=True)
     ranked = sorted(range(len(allc)), key=lambda i: -allc[i]["score"])[:max_check]
-    for rank_i, idx in enumerate(ranked):
+    working_url = None
+    for idx in ranked:
         cd = allc[idx]
         s0, e0 = float(cd["start"]), float(cd["end"])
         ts_list = [min(e0 - 0.5, s0 + 2.0), (s0 + e0) / 2.0, max(s0 + 0.5, e0 - 3.0)]
         fr_paths = []
         try:
-            for j, t_pt in enumerate(ts_list):
+            fp0 = f"{pre_dir}/c{idx}_0.jpg"
+            if not os.path.exists(fp0):
+                if working_url:
+                    _grab_prescore_frame(working_url, ts_list[0], fp0)
+                else:
+                    last_err = None
+                    for cl in clients(ctx.cfg):
+                        cached = tried.get(cl) if tried.get(cl) and time.time() - tried[cl].get("t", 0) < 3 * 3600 else None
+                        urls = cached["u"] if cached else direct_urls(ctx, cl)
+                        if not urls:
+                            continue
+                        try:
+                            _grab_prescore_frame(urls[0], ts_list[0], fp0)
+                            working_url = urls[0]
+                            tried[cl] = {"u": urls, "t": time.time()}
+                            ctx.save()
+                            break
+                        except Exception as ex:
+                            last_err = ex
+                            tried.pop(cl, None)
+                    if not working_url:
+                        raise last_err or RuntimeError("no working stream URL for prescore")
+            fr_paths.append(fp0)
+            for j, t_pt in enumerate(ts_list[1:], start=1):
                 fp = f"{pre_dir}/c{idx}_{j}.jpg"
                 if not os.path.exists(fp):
-                    subprocess.run(
-                        ["ffmpeg", "-v", "error", "-y", "-ss", f"{max(0.0, t_pt):.2f}", "-i", vurl,
-                         "-frames:v", "1", "-vf", "scale=360:-2", "-q:v", "4", fp],
-                        check=True, timeout=45,
-                    )
+                    if not working_url:
+                        for cl in clients(ctx.cfg):
+                            cached = tried.get(cl) if tried.get(cl) and time.time() - tried[cl].get("t", 0) < 3 * 3600 else None
+                            urls = cached["u"] if cached else direct_urls(ctx, cl)
+                            if urls:
+                                working_url = urls[0]
+                                break
+                    _grab_prescore_frame(working_url, t_pt, fp)
                 fr_paths.append(fp)
             sheet = f"{pre_dir}/c{idx}_sheet.jpg"
             subprocess.run(
@@ -1835,11 +1959,14 @@ def visual_prescore_candidates(ctx, allc, max_check=12):
             cd["visual_note"] = res["note"]
         except Exception as ex:
             ctx.log(f"  prescore {hms(s0)} skipped: {ex}")
-            break
+            if not working_url:
+                break
+            continue
     scored = [c for c in allc if c.get("visual_score") is not None]
     if scored:
+        min_keep = max(ctx.cfg.get("min_clips", 2), ctx.n_clips)
         kept = [c for c in allc if c.get("visual_score") is None or c["visual_score"] > 3]
-        if len(kept) >= ctx.cfg.get("min_clips", 2):
+        if len(kept) >= min_keep:
             allc = kept
         allc.sort(key=lambda c: -(c["score"] * 0.6 + (c.get("visual_score") or c["score"]) * 0.4))
     return allc
@@ -1863,15 +1990,20 @@ def st_pick(ctx):
     vdur = v.get("duration") or (lines[-1][0] + 6.0)
     chunks = None
     if cfg.get("hotspot_mode", True) and vdur > span_s:
+        hw_max = min(24, max(int(cfg.get("hotspot_max_windows", cfg.get("max_chunks", 20))), ctx.n_clips * 2))
+        hw_win = float(cfg.get("hotspot_window_s", 240))
         chunks = signals.build_hotspot_windows(
             ann_lines, tcs, audio_prof=audio_prof, chat_data=chat_data, chapters=chapters,
-            vod_dur=vdur, max_windows=cfg.get("max_chunks", 14),
+            vod_dur=vdur, max_windows=hw_max, window_s=hw_win,
             max_prompt_tokens=cfg["llm"].get("max_prompt_tokens", 20000),
         )
         if chunks:
-            ctx.log(f"  hotspot mode: scanning {len(chunks)} high-signal windows instead of full VOD")
+            ctx.log(f"  hotspot mode: scanning {len(chunks)} high-signal windows ({int(hw_win)}s) instead of full VOD")
+    used_hotspot = bool(chunks)
     if not chunks:
-        chunks = make_chunks(ctx, ann_lines, tcs)
+        chunks = make_chunks(ctx, ann_lines, tcs, chapters=chapters)
+
+    per_chunk_max = max(4, min(8, math.ceil((ctx.n_clips * 2) / max(1, len(chunks))) + 1))
 
     if ctx.args.force:
         ctx.run.pop("candidates_partial", None)
@@ -1880,26 +2012,46 @@ def st_pick(ctx):
         key = str(int(ch["start"]))
         if key in cands:
             continue
-        prompt = chunk_prompt(ctx, ch)
+        prompt = chunk_prompt(ctx, ch, max_cands=per_chunk_max)
         ctx.log(f"  chunk {k + 1}/{len(chunks)} {hms(ch['start'])}-{hms(ch['end'])} ~{llmmod.est_tokens(prompt)} tokens")
         try:
-            got = ctx.llm.chat_json("pick_chunk", sys_prompt(ctx), prompt, validate_chunk(ch), schema=CHUNK_SCHEMA,
-                                    mock_fn=mock_chunk(ch, lines, tcs, cfg["clip_target_s"]))
+            got = ctx.llm.chat_json("pick_chunk", sys_prompt(ctx), prompt, validate_chunk(ch, max_cands=per_chunk_max), schema=CHUNK_SCHEMA,
+                                    mock_fn=mock_chunk(ch, lines, tcs, cfg["clip_target_s"], max_cands=per_chunk_max))
         except llmmod.LLMError as e:
             ctx.issue(f"chunk {hms(ch['start'])} skipped: {e}"); got = []
         cands[key] = got
         ctx.run["candidates_partial"] = cands; ctx.save()
-    allc = []
-    for key in sorted(cands, key=float):
-        for c in cands[key]:
-            mf = music_frac(lines, c["start"], c["end"])
-            if c["has_music_risk"] or not c["on_topic"] or mf > 0.25:
-                ctx.log(f"  drop {hms(c['start'])}: music_risk={c['has_music_risk']} on_topic={c['on_topic']} music_captions={mf:.0%}")
+
+    allc = _filter_raw_candidates(ctx, cands, lines)
+
+    # Backfill from broader stream chunks when hotspot windows alone yielded too few candidates
+    need_pool = max(ctx.n_clips * 2, 6)
+    if used_hotspot and len(allc) < need_pool:
+        reg_chunks = make_chunks(ctx, ann_lines, tcs, chapters=chapters)
+        def _overlap_s(ch):
+            return sum(max(0.0, min(ch["end"], w["end"]) - max(ch["start"], w["start"])) for w in chunks)
+        backfill = sorted(reg_chunks, key=lambda ch: (_overlap_s(ch), -ch.get("heat", 0.0)))[:6]
+        ctx.log(f"  hotspot backfill: {len(allc)}/{need_pool} candidates so far; scanning {len(backfill)} broader chunks")
+        for k, ch in enumerate(backfill):
+            key = f"bf_{int(ch['start'])}"
+            if key in cands:
                 continue
-            allc.append(c)
+            prompt = chunk_prompt(ctx, ch, max_cands=4)
+            ctx.log(f"  backfill {k + 1}/{len(backfill)} {hms(ch['start'])}-{hms(ch['end'])} ~{llmmod.est_tokens(prompt)} tokens")
+            try:
+                got = ctx.llm.chat_json("pick_chunk", sys_prompt(ctx), prompt, validate_chunk(ch, max_cands=4), schema=CHUNK_SCHEMA,
+                                        mock_fn=mock_chunk(ch, lines, tcs, cfg["clip_target_s"], max_cands=4))
+            except llmmod.LLMError as e:
+                ctx.issue(f"backfill {hms(ch['start'])} skipped: {e}"); got = []
+            cands[key] = got
+            ctx.run["candidates_partial"] = cands; ctx.save()
+        allc = _filter_raw_candidates(ctx, cands, lines)
+
     allc.sort(key=lambda c: -c["score"])
-    min_score = int(cfg.get("min_candidate_score", 8))
-    allc = filter_candidates_by_score(allc, min_score=min_score, min_keep=cfg.get("min_clips", 2))
+    min_score = int(cfg.get("min_candidate_score", 7))
+    allc = filter_candidates_by_score(
+        allc, min_score=min_score, min_keep=max(cfg.get("min_clips", 2), ctx.n_clips * 2), floor_score=5, log=ctx.log
+    )
     allc = allc[:40]  # keep the final prompt small
     if cfg.get("visual_prescore", True) and not ctx.args.mock_llm and len(allc) > 1:
         try:
@@ -1911,6 +2063,7 @@ def st_pick(ctx):
     if not allc:
         raise RuntimeError("NO_MOMENTS: the model found no usable moments in this VOD")
     j_eff = cfg["llm"].get("judgment_reasoning_effort")
+    max_mf = 0.25 if _strict_music(ctx) else 0.35
     picks = []; used_c = set()
     for rnd in range(2):
         need = ctx.n_clips - len(picks)
@@ -1934,7 +2087,7 @@ def st_pick(ctx):
             lo_, hi_ = min(s, fl if fl is not None else s), e
             if any(not (hi_ <= p["start"] or lo_ >= p["end"]) for p in picks):
                 ctx.log(f"  drop overlapping pick {hms(s)}"); continue
-            if music_frac(lines, s, e) > 0.25:
+            if music_frac(lines, s, e) > max_mf:
                 continue
             title, note = clean_title(g["title"], [p["title"] for p in picks])
             picks.append({"start": s, "end": e, "flash": fl, "title": title, "title_note": note,
