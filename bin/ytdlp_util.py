@@ -6,11 +6,13 @@ This module never prints cookie values.
 """
 import os
 import re
+import socket
 import stat
 import time
 import json
 import subprocess
 import urllib.error
+import urllib.parse
 import urllib.request
 import datetime as dt
 
@@ -369,12 +371,24 @@ _BREAKAGE_RE = re.compile(
     re.I,
 )
 
+_PROXY_ENV_VARS = ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy")
+_CA_ENV_VARS = ("REQUESTS_CA_BUNDLE", "SSL_CERT_FILE", "CURL_CA_BUNDLE")
+
+_PROXY_ERR_RE = re.compile(
+    r"ProxyError"
+    r"|Unable to connect to proxy"
+    r"|Could not find a suitable TLS CA certificate bundle"
+    r"|HTTPS?Connection\(host=['\"](?:127\.0\.0\.1|localhost|::1)['\"],\s*port=\d+\).*Connection refused",
+    re.I,
+)
+
 _YTDLP_ERR_PREFIXES = (
     "COOKIES",
     "COOKIES_STALE",
     "FETCH_FAILED",
     "DOWNLOAD_FAILED",
     "YTDLP_OUTDATED",
+    "PROXY_ENV",
 )
 
 
@@ -398,6 +412,11 @@ def breakage_text(text):
     return bool(text and _BREAKAGE_RE.search(str(text)))
 
 
+def proxy_env_error_text(text):
+    """True when error text looks like a dead local proxy or missing TLS CA bundle."""
+    return bool(text and _PROXY_ERR_RE.search(str(text)))
+
+
 def should_diagnose(stage=None, error=None):
     """Whether a failure is from a yt-dlp-related step and should be diagnosed."""
     if stage in YTDLP_STAGES:
@@ -405,7 +424,7 @@ def should_diagnose(stage=None, error=None):
     t = str(error or "")
     if any(t.startswith(p) for p in _YTDLP_ERR_PREFIXES):
         return True
-    if classify_ytdlp_error(t) or stale_cookie_text(t) or breakage_text(t):
+    if classify_ytdlp_error(t) or stale_cookie_text(t) or breakage_text(t) or proxy_env_error_text(t):
         return True
     return False
 
@@ -659,16 +678,74 @@ def format_diagnosis(items, raw_error=None):
     return "\n".join(lines)
 
 
+def _proxy_env_diag(error_text=None, env=None):
+    """Detect unreachable local proxy or missing TLS CA bundle environment variables."""
+    env = os.environ if env is None else env
+    problems = []
+
+    for key in _CA_ENV_VARS:
+        val = str(env.get(key) or "").strip()
+        if val and not os.path.isfile(val):
+            problems.append(f"{key} points to missing file ({val})")
+
+    probe_cache = {}
+    for key in _PROXY_ENV_VARS:
+        val = str(env.get(key) or "").strip()
+        if not val:
+            continue
+        parsed = urllib.parse.urlparse(val if "://" in val else "http://" + val)
+        host = (parsed.hostname or "").lower()
+        try:
+            port = parsed.port
+        except ValueError:
+            port = None
+        if host in ("127.0.0.1", "localhost", "::1") and port:
+            target = (host, port)
+            if target not in probe_cache:
+                try:
+                    with socket.create_connection(target, timeout=1.0):
+                        probe_cache[target] = "ok"
+                except (ConnectionRefusedError, TimeoutError, socket.timeout):
+                    probe_cache[target] = "unreachable"
+                except PermissionError:
+                    probe_cache[target] = "perm"
+                except OSError:
+                    probe_cache[target] = "oserror"
+            status = probe_cache[target]
+            if status == "unreachable":
+                problems.append(f"{key}={val} is not reachable (connection refused/timed out)")
+            elif status == "oserror" and proxy_env_error_text(error_text):
+                problems.append(f"{key}={val} is not reachable")
+
+    if not problems and proxy_env_error_text(error_text):
+        problems.append("error indicates an unreachable local proxy or missing TLS CA bundle")
+
+    if problems:
+        return {
+            "code": "PROXY_ENV",
+            "fix": "Restart the GUI or terminal from a normal shell (bin/gui.sh) without stale proxy/CA env vars",
+            "detail": "; ".join(problems),
+            "problems": problems,
+        }
+    return {
+        "code": None,
+        "fix": None,
+        "detail": "no stale proxy or CA bundle env vars detected",
+        "problems": [],
+    }
+
+
 def diagnose_failure(cfg, error_text=None, log=None, stage=None):
     """Run both checks and return a report dict.
 
     report['items'] is what goes in RESULT json as `diagnosis`.
     report['text'] is the Diagnosis: block to append to the log / GUI.
     """
+    env_diag = _proxy_env_diag(error_text)
     cookie = _cookie_diag(cfg, error_text)
     ytdlp = _ytdlp_diag(error_text)
     findings = []
-    for it in (cookie, ytdlp):
+    for it in (env_diag, cookie, ytdlp):
         if it.get("code"):
             findings.append({"code": it["code"], "fix": it.get("fix"), "detail": it.get("detail")})
     if not findings and error_text:
@@ -686,6 +763,7 @@ def diagnose_failure(cfg, error_text=None, log=None, stage=None):
     return {
         "items": findings,
         "text": text,
+        "env": env_diag,
         "cookies": cookie,
         "ytdlp": ytdlp,
         "stage": stage,
@@ -694,6 +772,7 @@ def diagnose_failure(cfg, error_text=None, log=None, stage=None):
 
 def format_doctor_report(report):
     """Pretty on-demand output for `clips doctor`."""
+    env_diag = report.get("env") or {}
     cookie = report.get("cookies") or {}
     ytdlp = report.get("ytdlp") or {}
     st = cookie.get("status") or {}
@@ -732,4 +811,11 @@ def format_doctor_report(report):
             lines.append("  Note: the installed version may already be current; the error still looks like an extractor break. Re-run brew upgrade or check GitHub releases.")
     else:
         lines.append("  Finding: none (yt-dlp looks current)")
+
+    lines.append("== environment")
+    lines.append("  Status: " + (env_diag.get("detail") or "unknown"))
+    if env_diag.get("code"):
+        lines.append("  Finding: " + env_diag["code"] + ". Fix: " + (env_diag.get("fix") or "Restart GUI from a normal shell"))
+    else:
+        lines.append("  Finding: none (no stale proxy or CA bundle env vars)")
     return "\n".join(lines)

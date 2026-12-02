@@ -2947,6 +2947,10 @@ def main():
                     "outdated": (report.get("ytdlp") or {}).get("outdated"),
                     "detail": (report.get("ytdlp") or {}).get("detail"),
                 },
+                "env": {
+                    "code": (report.get("env") or {}).get("code"),
+                    "detail": (report.get("env") or {}).get("detail"),
+                },
             }
             print("RESULT " + json.dumps(result), flush=True)
             sys.exit(0 if result["ok"] else 1)
