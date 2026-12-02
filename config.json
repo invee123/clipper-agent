@@ -211,6 +211,21 @@
     "use_vision": true,
     "rerender_on_fail": true
   },
+  "thumbnail": {
+    "enabled": true,
+    "mode": "edited",
+    "upload_to_youtube": true,
+    "num_candidates": 8,
+    "use_vision": true,
+    "text_overlay": true,
+    "text_max_words": 4,
+    "color_pop": true,
+    "vignette": true,
+    "processing_wait_s": 120,
+    "processing_poll_s": 6,
+    "jpeg_quality": 92,
+    "_thumbnail_note": "mode: 'edited' (clean vertical frame + color pop + vignette + safe-zone Anton 2-4 word headline), 'best_frame' (clean frame + light pop, no text), or 'off'. upload_to_youtube waits for YouTube processing and calls thumbnails.set."
+  },
   "notify": true,
   "max_chunks": 20,
   "deliver_batch_size": 0,

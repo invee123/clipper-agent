@@ -33,6 +33,7 @@ import llm as llmmod           # noqa: E402
 import ytdlp_util as ytu       # noqa: E402
 import render as R             # noqa: E402
 import signals                 # noqa: E402
+import thumbnails as TH          # noqa: E402
 import youtube_queue as YQ     # noqa: E402
 import youtube_upload as YT    # noqa: E402
 
@@ -42,7 +43,7 @@ for p in ("/opt/homebrew/bin", "/usr/local/bin"):
     if os.path.isdir(p) and p not in os.environ.get("PATH", ""):
         os.environ["PATH"] = p + ":" + os.environ.get("PATH", "")
 
-STAGES = ["find_vod", "fetch", "pick", "download", "layout", "render", "qa", "deliver", "upload"]
+STAGES = ["find_vod", "fetch", "pick", "download", "layout", "render", "qa", "thumbnail", "deliver", "upload"]
 FORBIDDEN = r'[/\\:*?"<>|]'
 
 
@@ -170,6 +171,8 @@ def apply_overrides(ctx):
             ov[k] = v
     if getattr(a, "layout", None):
         ov["layout"] = a.layout
+    if getattr(a, "thumb_mode", None):
+        ov["thumb_mode"] = a.thumb_mode
     if getattr(a, "any_length", False):
         ov["min_vod_s"] = 0
     elif getattr(a, "min_minutes", None) is not None:
@@ -182,6 +185,9 @@ def apply_overrides(ctx):
     if "max_vod_age_days" in ov:
         ctx.cfg["max_vod_age_days"] = ov["max_vod_age_days"]
         ctx.log(f"maximum VOD age override: {ov['max_vod_age_days']} days")
+    if ov.get("thumb_mode"):
+        ctx.cfg.setdefault("thumbnail", {})["mode"] = ov["thumb_mode"]
+        ctx.log(f"thumbnail mode override: {ov['thumb_mode']}")
     if ov.get("topic") or ov.get("keywords"):
         spec = ov.get("topic") or (ov.get("keywords") or "custom").split(",")[0].strip()
         ctx.cfg["topic"] = make_topic(spec, ctx.cfg, ov.get("keywords"))
@@ -201,7 +207,9 @@ class Ctx:
     def __init__(self, cfg, args):
         self.cfg = cfg; self.args = args
         self.root = cfg["work_root"]
-        readonly = getattr(args, "cmd", None) in ("check", "status", "yt_auth", "yt_status", "queue_status", "upload_queue", "enqueue")
+        readonly = getattr(args, "cmd", None) in (
+            "check", "status", "yt_auth", "yt_status", "queue_status", "upload_queue", "enqueue", "thumbnail_queue"
+        )
         if not readonly:
             for d in ("state", "logs", "work", "models"):
                 os.makedirs(f"{self.root}/{d}", exist_ok=True)
@@ -542,10 +550,16 @@ def layout_mode(ctx):
 
 
 def invalidate_render(p):
-    """Drop a clip's rendered file + QA result so render/qa/deliver redo it."""
+    """Drop a clip's rendered file + QA + thumbnail result so render/qa/thumbnail/deliver redo it."""
     r = p.pop("render", None)
     if r and r.get("out") and os.path.exists(r["out"]):
         os.remove(r["out"])
+    th = p.pop("thumbnail", None)
+    if isinstance(th, dict) and th.get("out") and os.path.exists(th["out"]):
+        try:
+            os.remove(th["out"])
+        except OSError:
+            pass
     p.pop("qa", None); p.pop("qa_retried", None)
 
 
@@ -2507,6 +2521,103 @@ def st_qa(ctx):
         ctx.save()
 
 
+# ----------------------------------------------------------------------------- stage: thumbnail
+def _effective_thumbnail_cfg(ctx):
+    cfg_copy = dict(ctx.cfg)
+    ov_mode = getattr(ctx.args, "thumb_mode", None) or (ctx.run.get("overrides") or {}).get("thumb_mode")
+    if ov_mode:
+        cfg_copy["thumbnail"] = {**(ctx.cfg.get("thumbnail") or {}), "mode": ov_mode}
+    return TH.resolve_thumbnail_cfg(cfg_copy), cfg_copy
+
+
+def st_thumbnail(ctx):
+    tcfg, eff_cfg = _effective_thumbnail_cfg(ctx)
+    if not tcfg["enabled"] or tcfg["mode"] == "off":
+        ctx.log(f"  thumbnails disabled (enabled={tcfg['enabled']}, mode={tcfg['mode']})")
+        return
+
+    only_raw = getattr(ctx.args, "only", None)
+    only = {x.strip().zfill(2) for x in only_raw.split(",") if x.strip()} if only_raw else None
+    fd = fonts(ctx)
+    clips_dir = os.path.join(ctx.wdir, "clips")
+    out_dir = os.path.join(ctx.wdir, "out")
+    os.makedirs(out_dir, exist_ok=True)
+    yt_cfg = YT.resolve_youtube_cfg(ctx.cfg, ctx.root)
+    q_data = YQ.load_queue(yt_cfg["queue_path"]) if ctx.args.cmd == "thumbnail" else None
+    q_dirty = False
+
+    for p in ctx.run["picks"]:
+        clip_n = str(p.get("n") or "").zfill(2)
+        if only and clip_n not in only:
+            continue
+        r_out = (p.get("render") or {}).get("out")
+        if not r_out or not os.path.exists(r_out) or (p.get("qa") or {}).get("spec_errors"):
+            continue
+        cur_th = p.get("thumbnail") if isinstance(p.get("thumbnail"), dict) else None
+        if (
+            cur_th
+            and cur_th.get("out")
+            and os.path.exists(cur_th["out"])
+            and cur_th.get("mode") == tcfg["mode"]
+            and not ctx.args.force
+        ):
+            continue
+
+        out_jpg = os.path.join(out_dir, f"{p['title']}.jpg")
+        cand_dir = os.path.join(ctx.wdir, "thumbs", clip_n)
+        cut_path = os.path.join(clips_dir, f"{clip_n}.cut.mkv")
+        ctx.log(f"  thumbnail {clip_n} '{p['title']}' (mode={tcfg['mode']})")
+        try:
+            meta = TH.generate_clip_thumbnail(
+                out_path=out_jpg,
+                cand_dir=cand_dir,
+                video_path=r_out,
+                cut_path=cut_path if os.path.exists(cut_path) else None,
+                layout=p.get("layout"),
+                clips_dir=clips_dir if os.path.isdir(clips_dir) else None,
+                clip_n=clip_n,
+                title=p.get("title_note") or p.get("title") or "",
+                hook=p.get("hook") or "",
+                desc=p.get("desc") or "",
+                cfg=eff_cfg,
+                yunet=ctx.yunet,
+                fonts_dir=fd,
+                llm_client=ctx.llm if tcfg["use_vision"] else None,
+                has_flash=p.get("flash") is not None,
+                force_extract=bool(ctx.args.force),
+                log=ctx.log,
+            )
+            p["thumbnail"] = meta
+            ctx.log(
+                f"    saved {os.path.basename(out_jpg)} [cand {meta['selected_idx']} @ {meta['t']:.1f}s, "
+                f"src={meta['source']}, pos={meta['text_position']}, {meta['file_size'] // 1024} KB]"
+                + (f" text={meta['headline']!r}" if meta.get("headline") else "")
+            )
+            if ctx.args.cmd == "thumbnail":
+                deliv_to = ctx.run.get("delivered_to")
+                if deliv_to and os.path.isdir(deliv_to):
+                    deliv_mp4 = YQ._find_delivered_mp4(ctx.run, p)
+                    dest_jpg = (os.path.splitext(deliv_mp4)[0] + ".jpg") if deliv_mp4 else os.path.join(deliv_to, f"{p['title']}.jpg")
+                    shutil.copy2(out_jpg, dest_jpg)
+                    if q_data is not None:
+                        item_id = f"{ctx.run_id}:{clip_n}"
+                        hit = next((it for it in q_data.get("items", []) if it.get("id") == item_id), None)
+                        if hit:
+                            hit["thumb_path"] = dest_jpg
+                            hit["thumb_fallback_path"] = out_jpg
+                            hit["thumbnail"] = {
+                                k: v for k, v in meta.items()
+                                if k in ("mode", "source", "selected_idx", "t", "headline", "text_position", "accent_color", "reason", "file_size", "updated_at")
+                            }
+                            q_dirty = True
+        except Exception as e:
+            ctx.issue(f"clip {clip_n} thumbnail failed: {str(e)[:200]}")
+        ctx.save()
+
+    if q_dirty and q_data is not None:
+        YQ.save_queue(yt_cfg["queue_path"], q_data)
+
+
 # ----------------------------------------------------------------------------- stage: deliver
 def descriptions_text(picks):
     blocks = []
@@ -2563,11 +2674,15 @@ def st_deliver(ctx):
         os.makedirs(od, exist_ok=True)
         for old in ctx.run.get("delivered") or []:
             if old not in keep:
-                old_p = os.path.join(od, f"{old}.mp4")
-                if os.path.exists(old_p):
-                    os.remove(old_p); ctx.log(f"  removed stale staged file: {old}.mp4")
+                for ext in (".mp4", ".jpg"):
+                    old_p = os.path.join(od, f"{old}{ext}")
+                    if os.path.exists(old_p):
+                        os.remove(old_p); ctx.log(f"  removed stale staged file: {old}{ext}")
         for p in good:
             shutil.copy2(p["render"]["out"], os.path.join(od, os.path.basename(p["render"]["out"])))
+            t_out = (p.get("thumbnail") or {}).get("out")
+            if t_out and os.path.isfile(t_out):
+                shutil.copy2(t_out, os.path.join(od, f"{p['title']}.jpg"))
         ctx.run["batches"] = 0
         ctx.run["delivered_to"] = od
         ctx.run["delivered"] = [p["title"] for p in good]
@@ -2581,8 +2696,9 @@ def st_deliver(ctx):
         for old in ctx.run.get("delivered") or []:  # a re-title/re-render renames files: remove the previous delivery's stale copies
             if old not in keep:
                 for root, _, fs in os.walk(od):
-                    if f"{old}.mp4" in fs:
-                        os.remove(os.path.join(root, f"{old}.mp4")); ctx.log(f"  removed stale delivered file: {old}.mp4")
+                    for ext in (".mp4", ".jpg"):
+                        if f"{old}{ext}" in fs:
+                            os.remove(os.path.join(root, f"{old}{ext}")); ctx.log(f"  removed stale delivered file: {old}{ext}")
         bs = int(ctx.cfg.get("deliver_batch_size", 5) or 0)
         batches = [good[i:i + bs] for i in range(0, len(good), bs)] if bs > 0 else [good]
         for bi, batch in enumerate(batches, 1):
@@ -2590,6 +2706,9 @@ def st_deliver(ctx):
             os.makedirs(bd, exist_ok=True)
             for p in batch:
                 shutil.copy2(p["render"]["out"], os.path.join(bd, os.path.basename(p["render"]["out"])))
+                t_out = (p.get("thumbnail") or {}).get("out")
+                if t_out and os.path.isfile(t_out):
+                    shutil.copy2(t_out, os.path.join(bd, f"{p['title']}.jpg"))
             with open(os.path.join(bd, "Descriptions & Hashtags.txt"), "w") as f:
                 f.write(descriptions_text(batch))
         ctx.run["batches"] = len(batches) if bs > 0 else 0
@@ -2821,9 +2940,9 @@ def cmd_render_example(ctx, path):
 
 # ----------------------------------------------------------------------------- main
 FUNCS = {"find_vod": st_find_vod, "fetch": st_fetch, "pick": st_pick, "download": st_download, "layout": st_layout,
-         "render": st_render, "qa": st_qa, "deliver": st_deliver, "upload": st_upload}
+         "render": st_render, "qa": st_qa, "thumbnail": st_thumbnail, "deliver": st_deliver, "upload": st_upload}
 PREREQ = {"fetch": "vod", "pick": "fetch", "download": "picks", "layout": "picks", "render": "picks", "qa": "picks",
-          "deliver": "picks", "upload": "picks"}
+          "thumbnail": "picks", "deliver": "picks", "upload": "picks"}
 
 
 def run_stage(ctx, name):
@@ -2832,6 +2951,10 @@ def run_stage(ctx, name):
         raise RuntimeError(f"stage {name} needs '{need}' from an earlier stage; run the earlier stage first")
     if name in ("pick", "layout", "qa"):
         ensure_llm(ctx)
+    elif name == "thumbnail":
+        tcfg, _ = _effective_thumbnail_cfg(ctx)
+        if tcfg["enabled"] and tcfg["mode"] != "off" and tcfg["use_vision"]:
+            ensure_llm(ctx)
     if name not in ("find_vod", "fetch"):
         ensure_topic(ctx)
     ctx.current_stage = name
@@ -2855,7 +2978,7 @@ def build_parser():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cmd", choices=[
         "check", "all", "status", "render_example", "retitle", "retrim", "cookies", "doctor",
-        "yt_auth", "yt_status", "upload_queue", "queue_status", "enqueue",
+        "yt_auth", "yt_status", "upload_queue", "queue_status", "enqueue", "thumbnail_queue",
     ] + STAGES)
     ap.add_argument("file", nargs="?")
     ap.add_argument("--config", default=os.path.join(ROOT, "config.json"))
@@ -2878,6 +3001,8 @@ def build_parser():
     ap.add_argument("--layout", choices=list(LAYOUT_MODES),
                     help="vertical layout: auto (default; cam overlay -> split/avatar, stream with a face cam -> face, otherwise smart), "
                          "smart (motion+face tracking crop), face (face-tracking crop), blur (full video centred on a blurred copy), crop (plain centre crop). Config key: layout")
+    ap.add_argument("--thumb-mode", choices=list(TH.THUMB_MODES), default=None,
+                    help="Shorts thumbnail mode: edited (clean vertical frame + color pop + vignette + safe-zone Anton text), best_frame (clean frame + light pop, no text), or off")
     ap.add_argument("--upload", action="store_true", help="upload finished clips to YouTube Shorts during `all` (even if youtube.enabled is false)")
     ap.add_argument("--no-upload", action="store_true", help="skip YouTube upload during `all` (even if youtube.enabled is true)")
     ap.add_argument("--privacy", choices=list(YT.PRIVACY_MODES), default=None, help="override YouTube upload privacy status (private|unlisted|public)")
@@ -2965,8 +3090,8 @@ def main():
             print("RESULT " + json.dumps(result), flush=True)
             sys.exit(1)
     ctx = Ctx(cfg, a)
-    if a.cmd not in ("check", "status", "yt_auth", "yt_status", "queue_status", "upload_queue", "enqueue") and (
-            a.streamer or a.topic or a.keywords or a.layout or a.any_length or a.min_minutes is not None or a.max_age_days is not None or ctx.run.get("overrides")):
+    if a.cmd not in ("check", "status", "yt_auth", "yt_status", "queue_status", "upload_queue", "enqueue", "thumbnail_queue") and (
+            a.streamer or a.topic or a.keywords or a.layout or a.thumb_mode or a.any_length or a.min_minutes is not None or a.max_age_days is not None or ctx.run.get("overrides")):
         apply_overrides(ctx)
     result = {"run_id": ctx.run_id, "ok": False}
     code = 1
@@ -3054,6 +3179,64 @@ def main():
             if res.get("error"):
                 result["error"] = str(res["error"])[:500]
             code = 0 if ok else 1
+        elif a.cmd == "thumbnail_queue":
+            tcfg, eff_cfg = _effective_thumbnail_cfg(ctx)
+            if not tcfg["enabled"] or tcfg["mode"] == "off":
+                ctx.log(f"Thumbnails disabled (enabled={tcfg['enabled']}, mode={tcfg['mode']})")
+                result["ok"] = True; result["generated"] = 0; result["skipped"] = 0; code = 0
+            else:
+                yt_cfg = YT.resolve_youtube_cfg(cfg, ctx.root)
+                q_data = YQ.load_queue(yt_cfg["queue_path"])
+                only = {x.strip().zfill(2) for x in a.only.split(",") if x.strip()} if a.only else None
+                llm_client = None
+                if tcfg["use_vision"] and not a.mock_llm:
+                    try:
+                        ensure_llm(ctx)
+                        llm_client = ctx.llm
+                    except Exception as ex:
+                        ctx.log(f"  vision LLM unavailable ({ex}); using OpenCV/YuNet scoring")
+                targets = [
+                    it for it in (q_data.get("items") or [])
+                    if it.get("status") == "pending"
+                    and (not a.run or it.get("run_id") == a.run)
+                    and (not only or str(it.get("clip_n") or "").zfill(2) in only)
+                ]
+                generated = 0
+                skipped = 0
+                failed = 0
+                for it in targets:
+                    has_thumb = YQ.resolve_item_thumb(it) is not None
+                    cur_mode = (it.get("thumbnail") or {}).get("mode")
+                    if has_thumb and cur_mode == tcfg["mode"] and not a.force:
+                        skipped += 1
+                        continue
+                    if not YQ.resolve_item_mp4(it):
+                        skipped += 1
+                        continue
+                    ctx.log(f"  thumbnail [{it['id']}] {it.get('title') or ''} (mode={tcfg['mode']})")
+                    try:
+                        meta = TH.generate_for_queue_item(
+                            it,
+                            eff_cfg,
+                            ctx.root,
+                            output_root=cfg.get("output_root"),
+                            llm_client=llm_client,
+                            force_extract=bool(a.force),
+                            log=ctx.log,
+                        )
+                        YQ.save_queue(yt_cfg["queue_path"], q_data)
+                        YQ.sync_thumbnail_back_to_run(ctx.root, it, meta)
+                        generated += 1
+                        ctx.log(
+                            f"    saved {os.path.basename(meta['out'])} [cand {meta['selected_idx']} @ {meta['t']:.1f}s, "
+                            f"src={meta['source']}, pos={meta['text_position']}, {meta['file_size'] // 1024} KB]"
+                            + (f" text={meta['headline']!r}" if meta.get("headline") else "")
+                        )
+                    except Exception as ex:
+                        failed += 1
+                        ctx.log(f"    thumbnail failed for [{it['id']}]: {ex}")
+                result.update({"ok": failed == 0, "generated": generated, "skipped": skipped, "failed": failed})
+                code = 0 if failed == 0 else 1
         elif a.cmd == "retrim":
             # re-trim cuts to complete beats, then retitle; afterwards re-run layout/render/qa/deliver (or `all`)
             if not ctx.run.get("picks") or not ctx.run.get("fetch"):

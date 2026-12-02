@@ -28,6 +28,7 @@ if BIN not in sys.path:
     sys.path.insert(0, BIN)
 import llm as llmmod  # noqa: E402
 import run_daily as rd  # noqa: E402
+import thumbnails as TH  # noqa: E402
 import youtube_queue as YQ  # noqa: E402
 import youtube_upload as YT  # noqa: E402
 import ytdlp_util as ytu  # noqa: E402
@@ -35,12 +36,13 @@ import ytdlp_util as ytu  # noqa: E402
 DEFAULT_CONFIG = os.path.join(ROOT, "config.json")
 HTML_PATH = os.path.join(BIN, "gui.html")
 
-STAGES = ["find_vod", "fetch", "pick", "download", "layout", "render", "qa", "deliver", "upload"]
+STAGES = ["find_vod", "fetch", "pick", "download", "layout", "render", "qa", "thumbnail", "deliver", "upload"]
 COMMANDS = [
     "all", "check", "status", "render_example", "retitle", "retrim",
-    "yt_auth", "yt_status", "upload_queue", "queue_status", "enqueue",
+    "yt_auth", "yt_status", "upload_queue", "queue_status", "enqueue", "thumbnail_queue",
 ] + STAGES
 LAYOUT_MODES = ["auto", "smart", "face", "blur", "crop"]
+THUMB_MODES = list(TH.THUMB_MODES)
 PRIVACY_MODES = list(YT.PRIVACY_MODES)
 QUEUE_ORDERS = list(YT.QUEUE_ORDERS)
 MAX_LOG_LINES = 15000
@@ -147,6 +149,7 @@ def load_meta(config_path_raw=None):
         "llm_model": llm_cfg.get("model", ""),
         "llm_base_url": llm_cfg.get("base_url", ""),
         "youtube": YT.safe_settings_view(YT.resolve_youtube_cfg(cfg, work_root)),
+        "thumbnail": TH.resolve_thumbnail_cfg(cfg),
     }
 
     ck = ytu.inspect_cookies(ytu.cookies_path({**cfg, "work_root": work_root}))
@@ -337,6 +340,12 @@ def build_command(payload):
             raise ValueError(f"Invalid layout '{layout_val}'. Must be one of: {', '.join(LAYOUT_MODES)}")
         args.extend(["--layout", layout_val])
 
+    thumb_mode_val = str(payload.get("thumb_mode") or "").strip().lower()
+    if thumb_mode_val:
+        if thumb_mode_val not in THUMB_MODES:
+            raise ValueError(f"Invalid thumb_mode '{thumb_mode_val}'. Must be one of: {', '.join(THUMB_MODES)}")
+        args.extend(["--thumb-mode", thumb_mode_val])
+
     any_length = bool(payload.get("any_length"))
     min_minutes_raw = payload.get("min_minutes")
     has_min_minutes = min_minutes_raw is not None and str(min_minutes_raw).strip() != ""
@@ -425,7 +434,7 @@ def build_command(payload):
     return argv, display_cmd, warnings
 
 
-_READONLY_CMDS = {"check", "status", "yt_auth", "yt_status", "queue_status", "upload_queue", "enqueue"}
+_READONLY_CMDS = {"check", "status", "yt_auth", "yt_status", "queue_status", "upload_queue", "enqueue", "thumbnail_queue"}
 _RUN_BANNER_RE = re.compile(r"\bRUN (\S+) vod=(\S+) (new|resumed)\b")
 
 
@@ -1170,6 +1179,7 @@ class GUIHandler(BaseHTTPRequestHandler):
         st["config_path"] = config_path
         st["config_error"] = config_error
         st["redirect_uri"] = self._redirect_uri()
+        st["thumbnail"] = TH.resolve_thumbnail_cfg(cfg)
         return st
 
     def _youtube_queue_payload(self, config_param=None):
@@ -1280,6 +1290,154 @@ class GUIHandler(BaseHTTPRequestHandler):
                     remaining -= len(chunk)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             return
+
+    def _send_image_file(self, path, head_only=False):
+        ext = os.path.splitext(path)[1].lower()
+        ctype = "image/png" if ext == ".png" else "image/jpeg"
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            self._send_json(404, {"ok": False, "error": "Image not found"})
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(size))
+        self.end_headers()
+        if head_only or size == 0:
+            return
+        try:
+            with open(path, "rb") as f:
+                while True:
+                    chunk = f.read(65536)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            return
+
+    def _load_queue_item_ctx(self, item_id, cfg_param):
+        if not item_id:
+            raise ValueError("id is required")
+        config_path, cfg, work_root, _, output_root, config_error = _load_cfg_and_roots(cfg_param)
+        if config_error:
+            raise ValueError(config_error)
+        yt_cfg = YT.resolve_youtube_cfg(cfg, work_root)
+        q_data = YQ.load_queue(yt_cfg["queue_path"])
+        item = next((it for it in (q_data.get("items") or []) if it.get("id") == item_id), None)
+        if not item:
+            raise LookupError(f"Queue item not found: {item_id}")
+        return config_path, cfg, work_root, output_root, yt_cfg, q_data, item
+
+    def _serve_queue_thumbnail(self, qs, head_only=False):
+        def _send_err(code, msg):
+            if head_only:
+                self.send_response(code)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            else:
+                self._send_json(code, {"ok": False, "error": msg})
+
+        item_id = (qs.get("id") or [""])[0].strip()
+        cfg_param = (qs.get("config") or [None])[0]
+        try:
+            _, _, work_root, output_root, _, _, item = self._load_queue_item_ctx(item_id, cfg_param)
+        except ValueError as e:
+            _send_err(400, str(e))
+            return
+        except LookupError as e:
+            _send_err(404, str(e))
+            return
+
+        thumb_path = YQ.resolve_item_thumb(item)
+        if not thumb_path or not YQ.is_safe_thumb_path(thumb_path, work_root, output_root=output_root):
+            _send_err(404, f"Thumbnail not found for {item_id}")
+            return
+        self._send_image_file(thumb_path, head_only=head_only)
+
+    def _serve_queue_thumb_candidates(self, qs):
+        item_id = (qs.get("id") or [""])[0].strip()
+        cfg_param = (qs.get("config") or [None])[0]
+        refresh = (qs.get("refresh") or ["0"])[0] in ("1", "true", "yes")
+        try:
+            _, cfg, work_root, output_root, _, _, item = self._load_queue_item_ctx(item_id, cfg_param)
+        except ValueError as e:
+            self._send_json(400, {"ok": False, "error": str(e)})
+            return
+        except LookupError as e:
+            self._send_json(404, {"ok": False, "error": str(e)})
+            return
+
+        try:
+            cands, source_kind = TH.get_queue_item_candidates(item, cfg, work_root, force_extract=refresh, log=lambda *a: None)
+        except FileNotFoundError as e:
+            self._send_json(404, {"ok": False, "error": str(e)})
+            return
+        except Exception as e:
+            self._send_json(500, {"ok": False, "error": str(e)})
+            return
+
+        thumb_path = YQ.resolve_item_thumb(item)
+        thumb_exists = bool(thumb_path and YQ.is_safe_thumb_path(thumb_path, work_root, output_root=output_root))
+        tmeta = dict(item.get("thumbnail") or {})
+        out_cands = [
+            {
+                "idx": c.get("idx", i),
+                "t": c.get("t", 0.0),
+                "heuristic_score": c.get("heuristic_score", 0.0),
+                "faces": len([f for f in (c.get("faces") or []) if f[4] >= 0.65]),
+                "is_peak": bool(c.get("is_peak")),
+                "is_bad": bool(c.get("is_bad")),
+            }
+            for i, c in enumerate(cands)
+        ]
+        self._send_json(200, {
+            "ok": True,
+            "id": item_id,
+            "source": source_kind,
+            "thumb_exists": thumb_exists,
+            "thumbnail": tmeta,
+            "default_headline": tmeta.get("headline") or TH.derive_thumbnail_headline(item.get("title_note") or item.get("title") or ""),
+            "candidates": out_cands,
+        })
+
+    def _serve_queue_thumb_candidate_img(self, qs, head_only=False):
+        def _send_err(code, msg):
+            if head_only:
+                self.send_response(code)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            else:
+                self._send_json(code, {"ok": False, "error": msg})
+
+        item_id = (qs.get("id") or [""])[0].strip()
+        cfg_param = (qs.get("config") or [None])[0]
+        raw_idx = (qs.get("idx") or [""])[0].strip()
+        try:
+            idx = int(raw_idx)
+            if idx < 0:
+                raise ValueError()
+        except ValueError:
+            _send_err(400, "idx must be a non-negative integer")
+            return
+
+        try:
+            _, _, work_root, _, _, _, _ = self._load_queue_item_ctx(item_id, cfg_param)
+        except ValueError as e:
+            _send_err(400, str(e))
+            return
+        except LookupError as e:
+            _send_err(404, str(e))
+            return
+
+        cache_dir = os.path.realpath(TH.queue_item_cache_dir(work_root, item_id))
+        cand_path = os.path.realpath(os.path.join(cache_dir, f"cand_{idx}.jpg"))
+        if not YQ._is_strictly_inside(cand_path, cache_dir) or not os.path.isfile(cand_path):
+            _send_err(404, f"Candidate frame {idx} not found for {item_id}")
+            return
+        self._send_image_file(cand_path, head_only=head_only)
 
     def _handle_oauth_callback(self, qs):
         err = (qs.get("error") or [""])[0]
@@ -1394,6 +1552,18 @@ class GUIHandler(BaseHTTPRequestHandler):
             self._serve_queue_video(qs, head_only=False)
             return
 
+        if path == "/api/youtube/queue/thumbnail":
+            self._serve_queue_thumbnail(qs, head_only=False)
+            return
+
+        if path == "/api/youtube/queue/thumbnail/candidates":
+            self._serve_queue_thumb_candidates(qs)
+            return
+
+        if path == "/api/youtube/queue/thumbnail/candidate":
+            self._serve_queue_thumb_candidate_img(qs, head_only=False)
+            return
+
         if path == "/api/youtube/oauth/callback":
             self._handle_oauth_callback(qs)
             return
@@ -1419,6 +1589,12 @@ class GUIHandler(BaseHTTPRequestHandler):
         qs = urllib.parse.parse_qs(parsed.query)
         if path == "/api/youtube/queue/video":
             self._serve_queue_video(qs, head_only=True)
+            return
+        if path == "/api/youtube/queue/thumbnail":
+            self._serve_queue_thumbnail(qs, head_only=True)
+            return
+        if path == "/api/youtube/queue/thumbnail/candidate":
+            self._serve_queue_thumb_candidate_img(qs, head_only=True)
             return
         self.send_response(404)
         self.send_header("Content-Length", "0")
@@ -1515,6 +1691,21 @@ class GUIHandler(BaseHTTPRequestHandler):
                     yt_section["delete_files_on_remove"] = bool(incoming["delete_files_on_remove"])
 
                 cfg["youtube"] = yt_section
+                thumb_incoming = payload.get("thumbnail") if isinstance(payload.get("thumbnail"), dict) else None
+                if thumb_incoming is not None:
+                    th_section = dict(cfg.get("thumbnail") or {}) if isinstance(cfg.get("thumbnail"), dict) else {}
+                    if "enabled" in thumb_incoming:
+                        th_section["enabled"] = bool(thumb_incoming["enabled"])
+                    if "mode" in thumb_incoming:
+                        tm = str(thumb_incoming["mode"] or "edited").strip().lower()
+                        if tm not in THUMB_MODES:
+                            raise ValueError(f"thumbnail.mode must be one of: {', '.join(THUMB_MODES)}")
+                        th_section["mode"] = tm
+                    for bkey in ("upload_to_youtube", "use_vision", "text_overlay", "color_pop", "vignette"):
+                        if bkey in thumb_incoming:
+                            th_section[bkey] = bool(thumb_incoming[bkey])
+                    cfg["thumbnail"] = th_section
+
                 tmp = f"{config_path}.{os.getpid()}.tmp"
                 with open(tmp, "w", encoding="utf-8") as f:
                     json.dump(cfg, f, indent=2)
@@ -1594,6 +1785,74 @@ class GUIHandler(BaseHTTPRequestHandler):
                 out = self._youtube_queue_payload(config_path)
                 out["enqueued"] = eq
                 self._send_json(200, out)
+            except Exception as e:
+                self._send_json(400, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/youtube/queue/thumbnail/generate":
+            try:
+                payload = self._read_json_body()
+                item_id = str(payload.get("id") or payload.get("item_id") or "").strip()
+                config_param = payload.get("config")
+                config_path, cfg, work_root, output_root, yt_cfg, q_data, item = self._load_queue_item_ctx(
+                    item_id, config_param
+                )
+                overrides = {}
+                if payload.get("mode") is not None:
+                    m = str(payload["mode"]).strip().lower()
+                    if m not in ("edited", "best_frame"):
+                        raise ValueError("mode must be 'edited' or 'best_frame'")
+                    overrides["mode"] = m
+                if payload.get("candidate_idx") is not None and str(payload["candidate_idx"]).strip() != "":
+                    overrides["candidate_idx"] = int(payload["candidate_idx"])
+                if payload.get("headline") is not None:
+                    overrides["headline"] = str(payload["headline"])
+                if payload.get("text_position") is not None:
+                    tp = str(payload["text_position"]).strip().lower()
+                    if tp not in TH.TEXT_POSITIONS:
+                        raise ValueError(f"text_position must be one of: {', '.join(TH.TEXT_POSITIONS)}")
+                    overrides["text_position"] = tp
+                if payload.get("accent_color") is not None:
+                    ac = str(payload["accent_color"]).strip().lower()
+                    if ac not in TH.ACCENT_COLORS:
+                        raise ValueError(f"accent_color must be one of: {', '.join(TH.ACCENT_COLORS)}")
+                    overrides["accent_color"] = ac
+                for bkey in ("use_vision", "color_pop", "vignette", "text_overlay"):
+                    if bkey in payload and payload[bkey] is not None:
+                        overrides[bkey] = bool(payload[bkey])
+
+                tcfg = TH.resolve_thumbnail_cfg(cfg)
+                want_vision = overrides.get("use_vision", tcfg["use_vision"]) and overrides.get("candidate_idx") is None
+                llm_client = None
+                if want_vision:
+                    llm_cfg = dict(cfg.get("llm") or {})
+                    if not llm_cfg.get("base_url"):
+                        llm_cfg["base_url"] = "http://127.0.0.1:8080/v1"
+                    if not llm_cfg.get("model"):
+                        llm_cfg["model"] = "swift-1.5-qwen3.8-27b"
+                    llm_cfg["retries"] = 1
+                    llm_cfg["timeout_s"] = min(int(llm_cfg.get("timeout_s") or 60), 60)
+                    ok_srv, _, _ = llmmod.check_server(llm_cfg)
+                    if ok_srv:
+                        llm_client = llmmod.LLM(llm_cfg, mock=bool(payload.get("mock_llm", False)), log=lambda *a: None)
+
+                meta = TH.generate_for_queue_item(
+                    item,
+                    cfg,
+                    work_root,
+                    output_root=output_root,
+                    llm_client=llm_client,
+                    force_extract=bool(payload.get("refresh", False)),
+                    overrides=overrides,
+                    log=lambda *a: None,
+                )
+                YQ.save_queue(yt_cfg["queue_path"], q_data)
+                YQ.sync_thumbnail_back_to_run(work_root, item, meta)
+                out = self._youtube_queue_payload(config_path)
+                out["thumbnail"] = meta
+                self._send_json(200, out)
+            except LookupError as e:
+                self._send_json(404, {"ok": False, "error": str(e)})
             except Exception as e:
                 self._send_json(400, {"ok": False, "error": str(e)})
             return

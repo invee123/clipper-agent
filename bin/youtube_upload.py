@@ -34,7 +34,9 @@ GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GOOGLE_REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 YT_CHANNELS_URL = "https://www.googleapis.com/youtube/v3/channels"
+YT_VIDEOS_URL = "https://www.googleapis.com/youtube/v3/videos"
 YT_UPLOAD_URL = "https://www.googleapis.com/upload/youtube/v3/videos"
+YT_THUMBNAILS_SET_URL = "https://www.googleapis.com/upload/youtube/v3/thumbnails/set"
 
 PRIVACY_MODES = ("private", "unlisted", "public")
 QUEUE_ORDERS = ("round_robin", "fifo")
@@ -1124,3 +1126,130 @@ def upload_video(
     if quota_hint:
         result["quota_hint"] = quota_hint
     return result
+
+
+def wait_for_video_processing(access_token, video_id, timeout_s=120, poll_s=6, log=None):
+    """Poll videos.list?part=processingDetails until processingStatus is 'succeeded' or timeout."""
+    deadline = time.time() + max(0.0, float(timeout_s or 0))
+    step = max(2.0, float(poll_s or 6))
+    last_status = "unknown"
+    while True:
+        try:
+            resp = requests.get(
+                YT_VIDEOS_URL,
+                params={"part": "processingDetails", "id": video_id},
+                headers={"Authorization": f"Bearer {access_token}"},
+                timeout=20,
+            )
+        except requests.RequestException as e:
+            if time.time() >= deadline:
+                raise YouTubeError(f"Network error checking video processing for {video_id}: {e}") from e
+            time.sleep(min(step, max(0.5, deadline - time.time())))
+            continue
+
+        if resp.status_code != 200:
+            msg, reason = _extract_google_error(resp)
+            if reason in ("quotaExceeded", "dailyLimitExceeded"):
+                raise YouTubeQuotaError(f"YouTube API quota exceeded checking processing: {msg}", reason=reason)
+            if resp.status_code in (401, 403) and reason in ("authError", "unauthorized", "forbidden"):
+                raise YouTubeAuthError(f"YouTube unauthorized checking processing ({resp.status_code}): {msg}")
+            raise YouTubeError(f"YouTube videos.list failed ({resp.status_code}): {msg}")
+
+        items = (resp.json() or {}).get("items") or []
+        if items:
+            pd = items[0].get("processingDetails") or {}
+            status = str(pd.get("processingStatus") or "unknown").strip().lower()
+            last_status = status
+            if status == "succeeded":
+                return status
+            if status in ("failed", "terminated"):
+                return status
+        if time.time() >= deadline:
+            return last_status
+        if log:
+            log(f"    waiting for YouTube processing ({video_id}: {last_status})...")
+        time.sleep(min(step, max(0.5, deadline - time.time())))
+
+
+def upload_thumbnail(
+    access_token,
+    video_id,
+    image_path,
+    wait_for_processing=True,
+    processing_wait_s=120,
+    processing_poll_s=6,
+    log=None,
+):
+    """Set a custom thumbnail for a YouTube video/Short via thumbnails.set."""
+    if not video_id:
+        raise YouTubeError("video_id is required to upload thumbnail")
+    if not image_path or not os.path.exists(image_path):
+        raise YouTubeError(f"Thumbnail file not found: {image_path}")
+    size = os.path.getsize(image_path)
+    if size <= 0:
+        raise YouTubeError(f"Thumbnail file is empty: {image_path}")
+    if size > 50 * 1024 * 1024:
+        raise YouTubeError(f"Thumbnail file exceeds 50 MB YouTube limit ({size} bytes)")
+
+    low = str(image_path).lower()
+    if low.endswith(".png"):
+        mime = "image/png"
+    elif low.endswith((".jpg", ".jpeg")):
+        mime = "image/jpeg"
+    else:
+        raise YouTubeError(f"Unsupported thumbnail format (expected .jpg/.jpeg/.png): {image_path}")
+
+    if wait_for_processing and int(processing_wait_s or 0) > 0:
+        proc_status = wait_for_video_processing(
+            access_token,
+            video_id,
+            timeout_s=processing_wait_s,
+            poll_s=processing_poll_s,
+            log=log,
+        )
+        if proc_status in ("failed", "terminated"):
+            return {
+                "ok": False,
+                "status": proc_status,
+                "error": f"YouTube video processing {proc_status}; skipped thumbnails.set",
+            }
+        if proc_status != "succeeded" and log:
+            log(f"    processing status after wait was {proc_status!r}; attempting thumbnails.set anyway")
+
+    with open(image_path, "rb") as f:
+        img_bytes = f.read()
+
+    try:
+        resp = requests.post(
+            YT_THUMBNAILS_SET_URL,
+            params={"videoId": video_id, "uploadType": "media"},
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "Content-Type": mime,
+            },
+            data=img_bytes,
+            timeout=60,
+        )
+    except requests.RequestException as e:
+        raise YouTubeError(f"Network error uploading YouTube thumbnail: {e}") from e
+
+    if resp.status_code not in (200, 201):
+        msg, reason = _extract_google_error(resp)
+        if reason in ("quotaExceeded", "uploadLimitExceeded", "dailyLimitExceeded"):
+            raise YouTubeQuotaError(f"YouTube thumbnail quota exceeded ({reason}): {msg}", reason=reason)
+        if resp.status_code == 401 or reason in ("authError", "unauthorized"):
+            raise YouTubeAuthError(f"YouTube thumbnail unauthorized ({resp.status_code}): {msg}")
+        if resp.status_code == 403:
+            raise YouTubeError(
+                f"YouTube rejected custom thumbnail (403: {msg}). "
+                "Make sure your channel is phone-verified at https://www.youtube.com/verify."
+            )
+        raise YouTubeError(f"YouTube thumbnails.set failed ({resp.status_code}): {msg}")
+
+    data = resp.json() if resp.text else {}
+    return {
+        "ok": True,
+        "video_id": video_id,
+        "uploaded_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "items": data.get("items") if isinstance(data, dict) else None,
+    }

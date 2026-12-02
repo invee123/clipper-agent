@@ -1482,6 +1482,143 @@
       border-radius: var(--radius-md);
     }
 
+    .clip-preview-thumb {
+      width: 100%;
+      max-height: min(70vh, 600px);
+      aspect-ratio: 9 / 16;
+      object-fit: contain;
+      display: block;
+      background: #000;
+      border-radius: var(--radius-md);
+    }
+
+    .clip-stage-tabs {
+      display: flex;
+      gap: 4px;
+      padding: 6px 8px 0 8px;
+      width: 100%;
+      justify-content: center;
+      background: #000;
+    }
+
+    .clip-stage-tabs button {
+      padding: 3px 10px;
+      font-size: 11px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      color: #cbd5e1;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+    }
+
+    .clip-stage-tabs button.active {
+      background: var(--accent);
+      color: #fff;
+      border-color: var(--accent);
+    }
+
+    .queue-thumb-btn {
+      width: 34px;
+      height: 60px;
+      padding: 0;
+      border-radius: 5px;
+      overflow: hidden;
+      flex-shrink: 0;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+
+    .queue-thumb-img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .queue-thumb-empty {
+      font-size: 9px;
+      color: var(--text-muted);
+      text-align: center;
+      line-height: 1.1;
+      padding: 2px;
+    }
+
+    .thumb-editor {
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      border-radius: var(--radius-md);
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .thumb-editor-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .thumb-editor-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px 8px;
+    }
+
+    .thumb-editor-grid label {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      font-size: 11px;
+      color: var(--text-secondary);
+    }
+
+    .thumb-cand-strip {
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      padding: 4px 2px;
+    }
+
+    .thumb-cand-tile {
+      flex: 0 0 60px;
+      padding: 2px;
+      border: 2px solid transparent;
+      border-radius: 6px;
+      background: var(--surface);
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+    }
+
+    .thumb-cand-tile.active {
+      border-color: var(--accent);
+      background: var(--accent-subtle, rgba(59, 130, 246, 0.12));
+    }
+
+    .thumb-cand-tile img {
+      width: 52px;
+      height: 92px;
+      object-fit: cover;
+      border-radius: 4px;
+      display: block;
+      background: #000;
+    }
+
+    .thumb-cand-cap {
+      font-size: 9.5px;
+      font-family: var(--font-mono);
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+
     .clip-modal-info {
       display: flex;
       flex-direction: column;
@@ -1745,6 +1882,7 @@
           <div class="cta-row" style="margin: 0 0 10px 0;">
             <button type="button" class="primary small" id="btnQueueDrainNow">Drain next batch now</button>
             <button type="button" class="small" id="btnQueueDryRun">Dry-run</button>
+            <button type="button" class="small" id="btnQueueGenThumbs" title="Generate Shorts thumbnails for queued clips missing one">Generate missing thumbs</button>
             <button type="button" class="small" id="btnQueueTogglePause">Pause queue</button>
             <button type="button" class="small hidden" id="btnQueueClearQuotaBlock">Clear quota block</button>
             <button type="button" class="small" id="btnQueueClearDone">Clear completed</button>
@@ -1935,6 +2073,20 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
                   <label class="toggle-label"><input type="checkbox" id="f-yt-cfg-credit" /> Include source VOD link</label>
                   <label class="toggle-label"><input type="checkbox" id="f-yt-cfg-kids" /> Made for kids</label>
                 </div>
+                <div class="field">
+                  <label class="field-label" for="f-thumb-cfg-mode">Shorts thumbnail mode</label>
+                  <select id="f-thumb-cfg-mode">
+                    <option value="edited">edited — best frame + pop + vignette + Anton text</option>
+                    <option value="best_frame">best_frame — clean best frame + light pop (no text)</option>
+                    <option value="off">off — do not generate thumbnails</option>
+                  </select>
+                </div>
+                <div class="field" style="justify-content: flex-end; gap: 6px;">
+                  <label class="toggle-label"><input type="checkbox" id="f-thumb-cfg-upload" checked /> Upload thumbnails to YouTube (<code>thumbnails.set</code>)</label>
+                  <label class="toggle-label"><input type="checkbox" id="f-thumb-cfg-vision" checked /> Vision LLM frame &amp; headline picker</label>
+                  <label class="toggle-label"><input type="checkbox" id="f-thumb-cfg-pop" checked /> Color &amp; contrast pop</label>
+                  <label class="toggle-label"><input type="checkbox" id="f-thumb-cfg-vignette" checked /> Readability vignette</label>
+                </div>
               </div>
               <div class="cta-row" style="margin-top: 10px;">
                 <button type="button" class="small" id="btnYtSaveSettings">Save defaults to config.json</button>
@@ -2033,6 +2185,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
                     <option value="layout">layout — detect facecam &amp; crop boxes</option>
                     <option value="render">render — cut, captions, audio, encode</option>
                     <option value="qa">qa — vision &amp; spec QA checks</option>
+                    <option value="thumbnail">thumbnail — extract &amp; render Shorts thumbnails</option>
                     <option value="deliver">deliver — export clips &amp; descriptions</option>
                     <option value="upload">upload — upload clips to YouTube Shorts</option>
                     <option value="upload_queue">upload_queue — drain next daily batch from queue</option>
@@ -2040,6 +2193,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
                   <optgroup label="Maintenance &amp; testing">
                     <option value="retitle">retitle — redo titles/hooks/descriptions</option>
                     <option value="retrim">retrim — redo cuts &amp; titles</option>
+                    <option value="thumbnail_queue">thumbnail_queue — generate missing queue thumbnails</option>
                     <option value="render_example">render_example — render clips JSON file</option>
                     <option value="queue_status">queue_status — show queue, PT quota &amp; batch plan</option>
                     <option value="enqueue">enqueue — add a run's clips to upload queue</option>
@@ -2340,7 +2494,12 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
       </div>
       <div class="clip-modal-body">
         <div class="clip-modal-stage">
+          <div class="clip-stage-tabs">
+            <button type="button" id="btnStageTabVideo" class="active">Video</button>
+            <button type="button" id="btnStageTabThumb">Thumbnail</button>
+          </div>
           <video id="clipPreviewVideo" class="clip-preview-video" controls playsinline preload="metadata"></video>
+          <img id="clipPreviewThumbImg" class="clip-preview-thumb hidden" alt="Shorts thumbnail preview" />
           <div id="clipPreviewError" class="banner error hidden" style="margin: 10px; width: calc(100% - 20px);"></div>
         </div>
         <div class="clip-modal-info">
@@ -2361,6 +2520,57 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
           <div id="clipPreviewTagsWrap">
             <div class="default-note" style="margin-bottom: 4px;">Tags</div>
             <div class="clip-tags-wrap" id="clipPreviewTags"></div>
+          </div>
+          <div class="thumb-editor" id="clipThumbEditor">
+            <div class="thumb-editor-head">
+              <strong style="font-size: 12px;">Shorts thumbnail</strong>
+              <span class="pill" id="clipThumbStatusPill">Checking...</span>
+            </div>
+            <div class="thumb-editor-grid">
+              <label>
+                Mode
+                <select id="clipThumbMode">
+                  <option value="edited">edited (pop + vignette + text)</option>
+                  <option value="best_frame">best_frame (clean frame only)</option>
+                </select>
+              </label>
+              <label>
+                Headline (2–4 words)
+                <input type="text" id="clipThumbHeadline" maxlength="28" placeholder="SHORT HEADLINE" />
+              </label>
+              <label>
+                Text position
+                <select id="clipThumbPos">
+                  <option value="auto">auto (avoid faces)</option>
+                  <option value="top">top</option>
+                  <option value="middle">middle</option>
+                  <option value="bottom">bottom</option>
+                </select>
+              </label>
+              <label>
+                Accent color
+                <select id="clipThumbColor">
+                  <option value="yellow">yellow</option>
+                  <option value="white">white</option>
+                  <option value="red">red</option>
+                  <option value="cyan">cyan</option>
+                </select>
+              </label>
+            </div>
+            <div>
+              <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:4px;">
+                <span class="default-note" id="clipThumbCandInfo">Candidate frames</span>
+                <button type="button" class="small" id="btnClipThumbRefreshCands" style="padding:1px 7px; font-size:10.5px;">Refresh frames</button>
+              </div>
+              <div class="thumb-cand-strip" id="clipThumbCandidates">
+                <span class="default-note">Loading frames...</span>
+              </div>
+            </div>
+            <div id="clipThumbMsg" class="default-note hidden"></div>
+            <div class="cta-row" style="margin: 0; gap: 6px;">
+              <button type="button" class="primary small" id="btnClipThumbApply">Apply thumbnail</button>
+              <button type="button" class="small" id="btnClipThumbAuto">Auto-pick (AI)</button>
+            </div>
           </div>
           <div class="clip-modal-footer">
             <div class="clip-modal-nav">
@@ -3057,6 +3267,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
         }
 
         const ytCfg = d.youtube || {};
+        const thCfg = d.thumbnail || {};
         $("def-privacy").innerHTML = `Default: <code>${escapeHtml(ytCfg.privacy_status || "private")}</code>`;
         $("def-schedule-hours").innerHTML = `Default: <code>${escapeHtml(ytCfg.schedule_spacing_hours ?? 0)}h</code>`;
 
@@ -3072,6 +3283,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
           ["Max VOD age", d.max_vod_age_days != null ? `${d.max_vod_age_days} days` : "none"],
           ["LLM model", `${d.llm_model || "—"} @ ${d.llm_base_url || "—"}`],
           ["YouTube upload", `${ytCfg.enabled ? "enabled" : "disabled"} (${ytCfg.privacy_status || "private"})`],
+          ["Shorts thumbnails", `${thCfg.enabled === false ? "disabled" : (thCfg.mode || "edited")} · upload: ${thCfg.upload_to_youtube !== false ? "on" : "off"} · vision: ${thCfg.use_vision !== false ? "on" : "off"}`],
           ["YouTube storage", `${ytCfg.managed_storage !== false ? "app-managed (internal)" : "Finder output_root"} · auto-cleanup: ${ytCfg.auto_cleanup_after_upload !== false ? "on" : "off"}`],
         ];
         $("defaultsTable").innerHTML = rows
@@ -3235,11 +3447,22 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
           $("f-yt-cfg-credit").checked = Boolean(s.include_source_credit);
           $("f-yt-cfg-kids").checked = Boolean(s.made_for_kids);
         }
+        if (st.thumbnail) {
+          const th = st.thumbnail;
+          const thModeSel = $("f-thumb-cfg-mode");
+          if (thModeSel && [...thModeSel.options].some((o) => o.value === String(th.mode))) {
+            thModeSel.value = String(th.mode);
+          }
+          $("f-thumb-cfg-upload").checked = th.upload_to_youtube !== false;
+          $("f-thumb-cfg-vision").checked = th.use_vision !== false;
+          $("f-thumb-cfg-pop").checked = th.color_pop !== false;
+          $("f-thumb-cfg-vignette").checked = th.vignette !== false;
+        }
       }
 
       function isGenerationCommand(p) {
         const cmd = (p && p.cmd) || "all";
-        return ["all", "find_vod", "fetch", "pick", "download", "render", "deliver"].includes(cmd);
+        return ["all", "find_vod", "fetch", "pick", "download", "render", "thumbnail", "deliver"].includes(cmd);
       }
 
       function getBacklogStats() {
@@ -3357,6 +3580,12 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
         instr.className = `banner ${rem === 0 && pending > 0 ? "warn" : "info"}`;
         btnDrain.disabled = isRunning || pending === 0 || rem === 0 || q.paused;
         btnClearPending.disabled = (pending + failed) === 0;
+        const missingThumbsCount = (q.items || []).filter((it) => it && it.status === "pending" && !planItemThumbExists(it, q)).length;
+        const btnGenThumbs = $("btnQueueGenThumbs");
+        if (btnGenThumbs) {
+          btnGenThumbs.disabled = isRunning || pending === 0;
+          btnGenThumbs.textContent = missingThumbsCount > 0 ? `Generate missing thumbs (${missingThumbsCount})` : "Regenerate thumbs";
+        }
 
         if (failed > 0) {
           failedAlert.classList.remove("hidden");
@@ -3379,6 +3608,10 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
               const miss = it.file_exists ? "" : '<span class="missing-tag">file missing</span>';
               const prio = it.priority > 0 ? ` · prio ${it.priority}` : "";
               const sz = it.file_size != null ? ` · ${formatBytes(it.file_size)}` : "";
+              const thBadge = it.thumb_exists ? ` · thumb (${it.thumb_mode || "edited"})` : " · no thumb";
+              const thumbBtn = it.thumb_exists
+                ? `<button type="button" class="queue-thumb-btn" data-qthumb="${escapeHtml(it.id)}" title="Edit thumbnail"><img class="queue-thumb-img" src="${escapeHtml(buildClipThumbUrl(it.id, it.thumb_updated_at))}" alt="" /></button>`
+                : `<button type="button" class="queue-thumb-btn" data-qthumb="${escapeHtml(it.id)}" ${it.file_exists ? "" : "disabled"} title="Generate thumbnail"><span class="queue-thumb-empty">No<br/>Thumb</span></button>`;
               const titleEl = it.file_exists
                 ? `<button type="button" class="queue-item-title-btn" data-qpreview="${escapeHtml(it.id)}" title="Preview clip">${escapeHtml(it.title)}</button>`
                 : `<div class="queue-item-title">${escapeHtml(it.title)}${miss}</div>`;
@@ -3387,13 +3620,15 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
                 : "";
               return `
                 <div class="queue-item">
-                  <div class="queue-item-main">
+                  ${thumbBtn}
+                  <div class="queue-item-main" style="flex: 1;">
                     ${titleEl}
-                    <div class="queue-item-meta">${escapeHtml(it.id)} · ${escapeHtml(it.creator || "custom")}${escapeHtml(sz)}${escapeHtml(prio)}</div>
+                    <div class="queue-item-meta">${escapeHtml(it.id)} · ${escapeHtml(it.creator || "custom")}${escapeHtml(sz)}${escapeHtml(thBadge)}${escapeHtml(prio)}</div>
                     ${errEl}
                   </div>
                   <div class="queue-item-actions">
                     <button type="button" data-qpreview="${escapeHtml(it.id)}" ${it.file_exists ? "" : "disabled"} title="${it.file_exists ? "Preview clip in app" : "MP4 file not found on disk"}">Preview</button>
+                    <button type="button" data-qthumb="${escapeHtml(it.id)}" ${it.file_exists ? "" : "disabled"} title="View or edit Short thumbnail">Thumb</button>
                     <button type="button" data-qact="prioritize" data-qid="${escapeHtml(it.id)}" title="Move to front of queue">Top</button>
                     <button type="button" data-qact="skip" data-qid="${escapeHtml(it.id)}">Skip</button>
                     <button type="button" class="danger" data-qact="remove" data-qid="${escapeHtml(it.id)}">Remove</button>
@@ -3419,7 +3654,13 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
           batchPlan.querySelectorAll("[data-qpreview]").forEach((el) => {
             el.addEventListener("click", () => {
               const qid = el.getAttribute("data-qpreview");
-              if (qid) openClipPreview(qid);
+              if (qid) openClipPreview(qid, { autoplay: true, tab: "video" });
+            });
+          });
+          batchPlan.querySelectorAll("[data-qthumb]").forEach((el) => {
+            el.addEventListener("click", () => {
+              const qid = el.getAttribute("data-qthumb");
+              if (qid) openClipPreview(qid, { autoplay: false, tab: "thumb" });
             });
           });
           batchPlan.querySelectorAll("button[data-qact]").forEach((btn) => {
@@ -3484,6 +3725,134 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
 
       let activePreviewId = null;
       let activePreviewVideoId = null;
+      let activeStageTab = "video";
+      let activeThumbCandIdx = null;
+
+      function planItemThumbExists(rawItem, qObj) {
+        if (!rawItem || !qObj || !Array.isArray(qObj.plan)) return false;
+        for (const b of qObj.plan) {
+          const hit = (b.items || []).find((x) => x.id === rawItem.id);
+          if (hit) return Boolean(hit.thumb_exists);
+        }
+        return false;
+      }
+
+      function buildClipThumbUrl(itemId, bust) {
+        const cfg = els.config.value.trim();
+        let url = `/api/youtube/queue/thumbnail?id=${encodeURIComponent(itemId)}`;
+        if (cfg) url += `&config=${encodeURIComponent(cfg)}`;
+        if (bust) url += `&v=${encodeURIComponent(String(bust))}`;
+        return url;
+      }
+
+      function buildCandThumbUrl(itemId, idx, bust) {
+        const cfg = els.config.value.trim();
+        let url = `/api/youtube/queue/thumbnail/candidate?id=${encodeURIComponent(itemId)}&idx=${encodeURIComponent(idx)}`;
+        if (cfg) url += `&config=${encodeURIComponent(cfg)}`;
+        if (bust) url += `&v=${encodeURIComponent(String(bust))}`;
+        return url;
+      }
+
+      function setPreviewStageTab(tab) {
+        activeStageTab = tab === "thumb" ? "thumb" : "video";
+        const video = $("clipPreviewVideo");
+        const img = $("clipPreviewThumbImg");
+        $("btnStageTabVideo").classList.toggle("active", activeStageTab === "video");
+        $("btnStageTabThumb").classList.toggle("active", activeStageTab === "thumb");
+        if (activeStageTab === "thumb") {
+          video.pause();
+          video.classList.add("hidden");
+          if (img.getAttribute("src")) {
+            img.classList.remove("hidden");
+          } else {
+            img.classList.add("hidden");
+          }
+        } else {
+          img.classList.add("hidden");
+          if (video.getAttribute("src")) {
+            video.classList.remove("hidden");
+          }
+        }
+      }
+
+      function setThumbMsg(text, isError) {
+        const el = $("clipThumbMsg");
+        if (!el) return;
+        if (!text) {
+          el.classList.add("hidden");
+          el.textContent = "";
+          return;
+        }
+        el.textContent = text;
+        el.className = isError ? "banner error" : "default-note";
+        el.classList.remove("hidden");
+      }
+
+      function renderThumbCandidatesStrip(itemId, data) {
+        const strip = $("clipThumbCandidates");
+        const info = $("clipThumbCandInfo");
+        const cands = Array.isArray(data && data.candidates) ? data.candidates : [];
+        if (!cands.length) {
+          strip.innerHTML = '<span class="default-note">No candidate frames extracted yet.</span>';
+          if (info) info.textContent = "Candidate frames";
+          return;
+        }
+        const bust = Date.now();
+        if (info) {
+          info.textContent = `Candidate frames (${cands.length} · ${data.source === "clean" ? "clean cut" : "MP4"})`;
+        }
+        strip.innerHTML = cands.map((c) => {
+          const isAct = activeThumbCandIdx === c.idx;
+          const badge = c.faces > 0 ? `${c.t}s · f${c.faces}` : `${c.t}s`;
+          return `
+            <button type="button" class="thumb-cand-tile ${isAct ? "active" : ""}" data-cand-idx="${c.idx}" title="t=${c.t}s · score=${c.heuristic_score}${c.is_peak ? " · peak" : ""}">
+              <img src="${escapeHtml(buildCandThumbUrl(itemId, c.idx, bust))}" alt="Frame ${c.idx}" />
+              <span class="thumb-cand-cap">[${c.idx}] ${escapeHtml(badge)}</span>
+            </button>
+          `;
+        }).join("");
+        strip.querySelectorAll("[data-cand-idx]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            activeThumbCandIdx = Number(btn.getAttribute("data-cand-idx"));
+            strip.querySelectorAll("[data-cand-idx]").forEach((b) => {
+              b.classList.toggle("active", Number(b.getAttribute("data-cand-idx")) === activeThumbCandIdx);
+            });
+          });
+        });
+      }
+
+      async function loadThumbCandidates(itemId, refresh = false) {
+        const strip = $("clipThumbCandidates");
+        strip.innerHTML = '<span class="default-note">Extracting frames...</span>';
+        try {
+          const cfg = els.config.value.trim();
+          const params = new URLSearchParams({ id: itemId });
+          if (cfg) params.set("config", cfg);
+          if (refresh) params.set("refresh", "1");
+          const res = await fetch(`/api/youtube/queue/thumbnail/candidates?${params.toString()}`, { cache: "no-store" });
+          const data = await res.json();
+          if (activePreviewId !== itemId) return;
+          if (!res.ok || !data.ok) {
+            strip.innerHTML = `<span class="default-note">${escapeHtml(data.error || "Failed to load frames")}</span>`;
+            return;
+          }
+          const th = data.thumbnail || {};
+          if (th.selected_idx != null) {
+            activeThumbCandIdx = Number(th.selected_idx);
+          } else if (data.candidates && data.candidates.length) {
+            const best = [...data.candidates].sort((a, b) => (b.heuristic_score || 0) - (a.heuristic_score || 0))[0];
+            activeThumbCandIdx = best ? best.idx : 0;
+          }
+          if (!$("clipThumbHeadline").value.trim() && data.default_headline) {
+            $("clipThumbHeadline").value = data.default_headline;
+          }
+          renderThumbCandidatesStrip(itemId, data);
+        } catch (e) {
+          if (activePreviewId === itemId) {
+            strip.innerHTML = `<span class="default-note">${escapeHtml(String(e))}</span>`;
+          }
+        }
+      }
 
       function getQueuedPreviewEntries() {
         if (!YT_QUEUE || !Array.isArray(YT_QUEUE.plan)) return [];
@@ -3573,18 +3942,37 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
           tagsEl.innerHTML = "";
         }
 
+        const thMeta = full.thumbnail || {};
+        const thPill = $("clipThumbStatusPill");
+        if (planIt.thumb_exists) {
+          thPill.textContent = `${thMeta.mode || planIt.thumb_mode || "edited"} (${thMeta.source || "ready"})`;
+          thPill.className = "pill ok";
+          $("clipPreviewThumbImg").src = buildClipThumbUrl(entry.id, thMeta.updated_at || Date.now());
+        } else {
+          thPill.textContent = "Not generated";
+          thPill.className = "pill warn";
+          $("clipPreviewThumbImg").removeAttribute("src");
+        }
+        $("clipThumbMode").value = (thMeta.mode === "best_frame") ? "best_frame" : "edited";
+        $("clipThumbHeadline").value = thMeta.headline || planIt.thumb_headline || "";
+        $("clipThumbPos").value = thMeta.text_position || "auto";
+        $("clipThumbColor").value = thMeta.accent_color || "yellow";
+        activeThumbCandIdx = thMeta.selected_idx != null ? Number(thMeta.selected_idx) : null;
+        setThumbMsg("", false);
+
         $("clipPreviewPos").textContent = `${entry.index + 1} / ${entry.total}`;
         $("btnClipPreviewPrev").disabled = entry.index <= 0;
         $("btnClipPreviewNext").disabled = entry.index >= entry.total - 1;
 
-        if (activePreviewVideoId !== entry.id) {
+        const isNewItem = activePreviewVideoId !== entry.id;
+        if (isNewItem) {
           errBox.classList.add("hidden");
           errBox.textContent = "";
           activePreviewVideoId = entry.id;
           if (planIt.file_exists) {
             video.classList.remove("hidden");
             video.src = buildClipVideoUrl(entry.id);
-            if (opts && opts.autoplay) {
+            if (opts && opts.autoplay && (!opts.tab || opts.tab === "video")) {
               video.play().catch(() => {});
             }
           } else {
@@ -3595,6 +3983,18 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
             errBox.textContent = "MP4 file is missing on disk.";
             errBox.classList.remove("hidden");
           }
+          if (planIt.file_exists) {
+            loadThumbCandidates(entry.id, false);
+          } else {
+            $("clipThumbCandidates").innerHTML = '<span class="default-note">MP4 missing.</span>';
+          }
+        }
+        if (opts && opts.tab) {
+          setPreviewStageTab(opts.tab);
+        } else if (isNewItem) {
+          setPreviewStageTab("video");
+        } else {
+          setPreviewStageTab(activeStageTab);
         }
 
         modal.classList.remove("hidden");
@@ -4186,10 +4586,17 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
             include_source_credit: $("f-yt-cfg-credit").checked,
             made_for_kids: $("f-yt-cfg-kids").checked,
           };
+          const thumbnail = {
+            mode: $("f-thumb-cfg-mode").value,
+            upload_to_youtube: $("f-thumb-cfg-upload").checked,
+            use_vision: $("f-thumb-cfg-vision").checked,
+            color_pop: $("f-thumb-cfg-pop").checked,
+            vignette: $("f-thumb-cfg-vignette").checked,
+          };
           const res = await fetch("/api/youtube/settings", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ config: els.config.value.trim(), settings }),
+            body: JSON.stringify({ config: els.config.value.trim(), settings, thumbnail }),
           });
           const data = await res.json();
           if (!res.ok || !data.ok) {
@@ -4241,6 +4648,13 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
         p.upload = false;
         p.no_upload = false;
         p.upload_dry_run = true;
+        runPayload(p);
+      });
+
+      $("btnQueueGenThumbs").addEventListener("click", () => {
+        const p = getSharedFields();
+        p.cmd = "thumbnail_queue";
+        p.run = "";
         runPayload(p);
       });
 
@@ -4331,6 +4745,66 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
       });
 
       // Clip Preview Modal events
+      $("btnStageTabVideo").addEventListener("click", () => setPreviewStageTab("video"));
+      $("btnStageTabThumb").addEventListener("click", () => setPreviewStageTab("thumb"));
+      $("btnClipThumbRefreshCands").addEventListener("click", () => {
+        if (activePreviewId) loadThumbCandidates(activePreviewId, true);
+      });
+
+      async function generatePreviewThumbnail(useAiAuto) {
+        if (!activePreviewId) return;
+        const itemId = activePreviewId;
+        const btnApply = $("btnClipThumbApply");
+        const btnAuto = $("btnClipThumbAuto");
+        btnApply.disabled = true;
+        btnAuto.disabled = true;
+        setThumbMsg(useAiAuto ? "Running AI/OpenCV frame & headline picker..." : "Rendering thumbnail...", false);
+        try {
+          const payload = {
+            config: els.config.value.trim(),
+            id: itemId,
+            mode: $("clipThumbMode").value,
+            use_vision: Boolean(useAiAuto),
+          };
+          if (!useAiAuto) {
+            if (activeThumbCandIdx != null) payload.candidate_idx = activeThumbCandIdx;
+            payload.headline = $("clipThumbHeadline").value.trim();
+            payload.text_position = $("clipThumbPos").value;
+            payload.accent_color = $("clipThumbColor").value;
+          }
+          const res = await fetch("/api/youtube/queue/thumbnail/generate", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+          const data = await res.json();
+          if (!res.ok || !data.ok) {
+            setThumbMsg(data.error || "Thumbnail generation failed", true);
+            return;
+          }
+          renderYouTubeQueue(data);
+          if (activePreviewId === itemId) {
+            const th = data.thumbnail || {};
+            if (th.selected_idx != null) activeThumbCandIdx = Number(th.selected_idx);
+            if (th.headline !== undefined) $("clipThumbHeadline").value = th.headline || "";
+            if (th.text_position) $("clipThumbPos").value = th.text_position;
+            if (th.accent_color) $("clipThumbColor").value = th.accent_color;
+            $("clipPreviewThumbImg").src = buildClipThumbUrl(itemId, th.updated_at || Date.now());
+            setPreviewStageTab("thumb");
+            setThumbMsg(`Saved ${th.mode || "edited"} thumbnail (${formatBytes(th.file_size || 0)}).`, false);
+            loadThumbCandidates(itemId, false);
+          }
+        } catch (e) {
+          setThumbMsg(String(e), true);
+        } finally {
+          btnApply.disabled = false;
+          btnAuto.disabled = false;
+        }
+      }
+
+      $("btnClipThumbApply").addEventListener("click", () => generatePreviewThumbnail(false));
+      $("btnClipThumbAuto").addEventListener("click", () => generatePreviewThumbnail(true));
+
       $("btnClipPreviewClose").addEventListener("click", closeClipPreview);
 
       $("clipPreviewModal").addEventListener("click", (e) => {

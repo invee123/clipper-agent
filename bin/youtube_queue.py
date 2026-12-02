@@ -13,6 +13,7 @@ import secrets
 import shutil
 from zoneinfo import ZoneInfo
 
+import thumbnails as TH
 import youtube_upload as YT
 
 PT_TZ = ZoneInfo("America/Los_Angeles")
@@ -174,6 +175,22 @@ def resolve_item_mp4(item):
     return None
 
 
+def resolve_item_thumb(item):
+    """Return first existing thumbnail image path for a queue item, or None."""
+    for key in ("thumb_path", "thumb_fallback_path"):
+        p = item.get(key)
+        if p and os.path.isfile(p):
+            return p
+    mp4 = resolve_item_mp4(item)
+    if mp4:
+        stem, _ = os.path.splitext(mp4)
+        for ext in (".jpg", ".jpeg", ".png"):
+            cand = stem + ext
+            if os.path.isfile(cand):
+                return cand
+    return None
+
+
 def order_pending_items(items, mode="round_robin"):
     """Order pending items by priority desc, then 'round_robin' across creators/runs or 'fifo'."""
     pending = [it for it in (items or []) if it.get("status") == "pending"]
@@ -226,6 +243,8 @@ def order_pending_items(items, mode="round_robin"):
 
 def _compact_plan_item(item):
     mp4 = resolve_item_mp4(item)
+    thumb = resolve_item_thumb(item)
+    thumb_meta = item.get("thumbnail") if isinstance(item.get("thumbnail"), dict) else {}
     file_size = None
     if mp4:
         try:
@@ -240,6 +259,10 @@ def _compact_plan_item(item):
         "title": item.get("title_note") or item.get("title") or item.get("id"),
         "file_exists": mp4 is not None,
         "file_size": file_size,
+        "thumb_exists": thumb is not None,
+        "thumb_mode": thumb_meta.get("mode"),
+        "thumb_headline": thumb_meta.get("headline"),
+        "thumb_updated_at": thumb_meta.get("updated_at"),
         "priority": int(item.get("priority") or 0),
         "status": item.get("status") or "pending",
         "attempts": int(item.get("attempts") or 0),
@@ -424,6 +447,24 @@ def enqueue_run_clips(work_root, run_data, yt_cfg, only=None, force=False):
             delivered_mp4 if (delivered_mp4 and delivered_mp4 != primary_path) else None
         )
 
+        # Locate matching thumbnail JPEG in delivered folder or work/out
+        deliv_thumb = None
+        if delivered_mp4:
+            cand_dt = os.path.splitext(delivered_mp4)[0] + ".jpg"
+            if os.path.isfile(cand_dt):
+                deliv_thumb = cand_dt
+        pick_thumb_out = (p.get("thumbnail") or {}).get("out") if isinstance(p.get("thumbnail"), dict) else None
+        render_thumb = pick_thumb_out if (pick_thumb_out and os.path.isfile(pick_thumb_out)) else None
+        if not render_thumb and render_mp4:
+            cand_rt = os.path.splitext(render_mp4)[0] + ".jpg"
+            if os.path.isfile(cand_rt):
+                render_thumb = cand_rt
+        thumb_primary = deliv_thumb or render_thumb
+        thumb_fallback = render_thumb if (render_thumb and render_thumb != thumb_primary) else (
+            deliv_thumb if (deliv_thumb and deliv_thumb != thumb_primary) else None
+        )
+        pick_thumb_meta = p.get("thumbnail") if isinstance(p.get("thumbnail"), dict) else None
+
         item_id = f"{run_id}:{clip_n}"
         existing = by_id.get(item_id)
         pick_yt = p.get("youtube") if isinstance(p.get("youtube"), dict) else None
@@ -454,6 +495,14 @@ def enqueue_run_clips(work_root, run_data, yt_cfg, only=None, force=False):
             "file_path": primary_path,
             "fallback_path": fallback_path,
         }
+        if thumb_primary:
+            meta_fields["thumb_path"] = thumb_primary
+            meta_fields["thumb_fallback_path"] = thumb_fallback
+        if pick_thumb_meta:
+            meta_fields["thumbnail"] = {
+                k: v for k, v in pick_thumb_meta.items()
+                if k in ("mode", "source", "selected_idx", "t", "headline", "text_position", "accent_color", "reason", "file_size", "updated_at")
+            }
 
         if existing:
             existing.update(meta_fields)
@@ -538,6 +587,39 @@ def sync_uploaded_back_to_run(work_root, item, yt_result):
     return True
 
 
+def sync_thumbnail_back_to_run(work_root, item, thumb_meta):
+    """Mirror updated thumbnail metadata back onto work/<run_id>/run.json (best effort)."""
+    run_id = item.get("run_id")
+    if not run_id or not isinstance(thumb_meta, dict):
+        return False
+    run_path = os.path.join(work_root, "work", str(run_id), "run.json")
+    if not os.path.exists(run_path):
+        return False
+    try:
+        with open(run_path, "r", encoding="utf-8") as f:
+            rj = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return False
+    picks = rj.get("picks") if isinstance(rj, dict) else None
+    if not isinstance(picks, list):
+        return False
+    target_n = str(item.get("clip_n") or "").zfill(2)
+    changed = False
+    for p in picks:
+        if isinstance(p, dict) and str(p.get("n") or "").zfill(2) == target_n:
+            p["thumbnail"] = dict(thumb_meta)
+            changed = True
+            break
+    if not changed:
+        return False
+    rj.setdefault("stages", {})["thumbnail"] = "done"
+    tmp = f"{run_path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(rj, f, indent=1)
+    os.replace(tmp, run_path)
+    return True
+
+
 def _format_bytes(num_bytes):
     n = max(0, int(num_bytes or 0))
     if n < 1024:
@@ -558,9 +640,8 @@ def _is_strictly_inside(child_real, parent_real):
         return False
 
 
-def is_safe_mp4_path(path, work_root, output_root=None):
-    """Verify path is an existing .mp4 strictly inside app-managed directories."""
-    if not path or not os.path.isfile(path) or not str(path).lower().endswith(".mp4"):
+def _is_safe_managed_file(path, work_root, output_root=None, exts=(".mp4",)):
+    if not path or not os.path.isfile(path) or not str(path).lower().endswith(exts):
         return False
     real_p = os.path.realpath(path)
     allowed = [
@@ -572,26 +653,44 @@ def is_safe_mp4_path(path, work_root, output_root=None):
     return any(_is_strictly_inside(real_p, root) for root in allowed)
 
 
+def is_safe_mp4_path(path, work_root, output_root=None):
+    """Verify path is an existing .mp4 strictly inside app-managed directories."""
+    return _is_safe_managed_file(path, work_root, output_root=output_root, exts=(".mp4",))
+
+
+def is_safe_thumb_path(path, work_root, output_root=None):
+    """Verify path is an existing thumbnail image strictly inside app-managed directories."""
+    return _is_safe_managed_file(path, work_root, output_root=output_root, exts=(".jpg", ".jpeg", ".png"))
+
+
 _is_safe_mp4_path = is_safe_mp4_path
 
 
 def delete_item_files(item, work_root, output_root=None):
-    """Safely delete local MP4 files associated with a queue item; return (files_deleted, bytes_freed)."""
+    """Safely delete local MP4 and thumbnail files associated with a queue item; return (files_deleted, bytes_freed)."""
     if not isinstance(item, dict) or not work_root:
         return 0, 0
     staging_root = os.path.realpath(os.path.join(work_root, "state", "queued_clips"))
     seen = set()
     files_deleted = 0
     bytes_freed = 0
+
+    candidates = []
     for key in ("file_path", "fallback_path"):
-        raw = item.get(key)
-        if not raw:
-            continue
+        if item.get(key):
+            candidates.append((item[key], is_safe_mp4_path))
+            stem, _ = os.path.splitext(item[key])
+            candidates.append((stem + ".jpg", is_safe_thumb_path))
+    for key in ("thumb_path", "thumb_fallback_path"):
+        if item.get(key):
+            candidates.append((item[key], is_safe_thumb_path))
+
+    for raw, validator in candidates:
         real_p = os.path.realpath(raw)
         if real_p in seen:
             continue
         seen.add(real_p)
-        if not _is_safe_mp4_path(raw, work_root, output_root=output_root):
+        if not validator(raw, work_root, output_root=output_root):
             continue
         try:
             sz = os.path.getsize(real_p)
@@ -603,6 +702,16 @@ def delete_item_files(item, work_root, output_root=None):
                 os.rmdir(parent)
         except OSError:
             pass
+
+    if item.get("id"):
+        cache_dir = TH.queue_item_cache_dir(work_root, item["id"])
+        if os.path.isdir(cache_dir) and _is_strictly_inside(os.path.realpath(cache_dir), staging_root):
+            bytes_freed += _dir_size_bytes(cache_dir)
+            try:
+                shutil.rmtree(cache_dir)
+            except OSError:
+                pass
+
     return files_deleted, bytes_freed
 
 
@@ -632,7 +741,7 @@ def cleanup_finished_run_work(work_root, run_id, queue_data):
     dirs_removed = 0
     bytes_freed = 0
     if os.path.isdir(run_dir):
-        for sub in ("sections", "clips", "frames", "qa", "out", "src"):
+        for sub in ("sections", "clips", "frames", "qa", "thumbs", "out", "src"):
             sub_path = os.path.join(run_dir, sub)
             if os.path.isdir(sub_path):
                 bytes_freed += _dir_size_bytes(sub_path)
@@ -679,7 +788,7 @@ def compute_storage_stats(queue_data, yt_cfg, work_root):
     for rid in run_ids:
         run_dir = os.path.join(work_root, "work", rid)
         if os.path.isdir(run_dir):
-            for sub in ("sections", "clips", "frames", "qa", "out", "src"):
+            for sub in ("sections", "clips", "frames", "qa", "thumbs", "out", "src"):
                 sp = os.path.join(run_dir, sub)
                 if os.path.isdir(sp):
                     work_bytes += _dir_size_bytes(sp)
@@ -937,9 +1046,12 @@ def drain_queue(
             snip, st = body["snippet"], body["status"]
             sched_str = f" publishAt={st['publishAt']}" if st.get("publishAt") else ""
             missing_note = "" if mp4 else " [FILE MISSING]"
+            thumb_file = resolve_item_thumb(it)
+            tmode = (it.get("thumbnail") or {}).get("mode") or "edited"
+            thumb_note = f"thumb=yes ({tmode})" if thumb_file else "thumb=none"
             log(
                 f"    [{it['id']}] ({mb:.1f} MB){missing_note} -> title={snip['title']!r} "
-                f"privacy={st['privacyStatus']}{sched_str} tags={len(snip.get('tags') or [])} notify={notify_subs}"
+                f"privacy={st['privacyStatus']}{sched_str} tags={len(snip.get('tags') or [])} notify={notify_subs} {thumb_note}"
             )
         plan = plan_upload_batches(q, yt_cfg)
         log(f"  next: {plan['instruction']}")
@@ -1146,6 +1258,33 @@ def drain_queue(
                 "pt_date": pt_d,
                 "observed_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             }
+
+        tcfg = TH.resolve_thumbnail_cfg(cfg)
+        thumb_file = resolve_item_thumb(it)
+        if tcfg.get("upload_to_youtube", True) and thumb_file:
+            try:
+                th_res = YT.upload_thumbnail(
+                    access_token,
+                    res["video_id"],
+                    thumb_file,
+                    wait_for_processing=True,
+                    processing_wait_s=tcfg.get("processing_wait_s", 120),
+                    processing_poll_s=tcfg.get("processing_poll_s", 6),
+                    log=log,
+                )
+                if th_res.get("ok"):
+                    res["thumbnail"] = {
+                        "ok": True,
+                        "uploaded_at": th_res.get("uploaded_at"),
+                        "mode": (it.get("thumbnail") or {}).get("mode") or tcfg.get("mode"),
+                    }
+                    log(f"    thumbnail set for [{it['id']}]")
+                else:
+                    res["thumbnail"] = {"ok": False, "error": th_res.get("error") or "thumbnail upload skipped"}
+                    log(f"    thumbnail upload skipped for [{it['id']}] (video still uploaded): {res['thumbnail']['error']}")
+            except Exception as te:
+                res["thumbnail"] = {"ok": False, "error": str(te)[:300]}
+                log(f"    thumbnail upload failed for [{it['id']}] (video still uploaded): {res['thumbnail']['error']}")
 
         it["status"] = "uploaded"
         it["last_error"] = None

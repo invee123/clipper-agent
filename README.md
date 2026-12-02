@@ -115,6 +115,7 @@ while the box does TheBurntPeanut. After that, the two stay on opposite creators
 | `bin/gui.py`, `bin/gui.html`, `bin/gui.sh` | local web GUI for running the pipeline, YouTube OAuth, and Queue & Batch Manager |
 | `bin/signals.py` | live-chat velocity, audio-energy spikes, hotspot windowing, silence jump-cutting, and `smart` motion/face tracking |
 | `bin/render.py` | cut, dead-air tightening, captions (.ass), audio mastering, punch-in zoom, layouts, encode |
+| `bin/thumbnails.py` | Shorts thumbnail candidate extraction, OpenCV/YuNet + vision scoring, color pop, vignette, safe-zone Anton text |
 | `bin/llm.py` | llama-swap / llama.cpp client: strict JSON, retries, image input, `--mock-llm` |
 | `bin/whisper_backend.py` | mlx-whisper first, then faster-whisper |
 | `bin/facetrack.py` | YuNet face tracking for the face-crop layout |
@@ -151,5 +152,6 @@ at slightly lower quality per MB.
    - Check the multi-day batch forecast & quota countdown: `venv/bin/python bin/run_daily.py queue_status` (or open **Upload Queue & Batch Plan** in `bin/gui.sh`).
    - Drain today's available batch manually: `bin/run.sh upload_queue` (preview first with `--upload-dry-run`), or upload one run with `bin/run.sh upload --run <run_id>`.
    - Auto-upload on `bin/run.sh all`: set `"youtube": {"enabled": true}` in `config.json` (or toggle it in the GUI and click **Save Defaults to config.json**), or pass `--upload` / `--no-upload` per run.
+   - **Shorts thumbnails:** The `thumbnail` stage generates a `1080x1920` `.jpg` alongside each clip (`mode: "edited"` adds contrast/color pop, readability vignette, and a safe-zone 2–4 word Anton headline; `mode: "best_frame"` picks the cleanest frame with light color pop only). You can preview, pick candidate frames, or regenerate thumbnails in the GUI's **Upload queue** modal (or run `bin/run.sh thumbnail_queue`). When `thumbnail.upload_to_youtube` is enabled, `upload` waits for YouTube processing and sets the Short thumbnail via `thumbnails.set` (requires a phone-verified channel at `youtube.com/verify`).
    - Optional daily auto-drain via macOS `launchd`: copy `launchd/com.clippipeline.upload-queue.plist` (runs `bin/run.sh upload_queue` daily at 6:00 AM local time).
    - **Notes:** Unverified Google Cloud OAuth apps upload as `private` drafts in YouTube Studio until verified by Google.

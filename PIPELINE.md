@@ -36,7 +36,8 @@ You can also drive the Python program directly:
 venv/bin/python bin/run_daily.py check               # environment check (ffmpeg+libass, font, YuNet, whisper, llama-swap, cookies)
 venv/bin/python bin/run_daily.py cookies             # export YouTube cookies from Chrome to state/youtube-cookies.txt
 venv/bin/python bin/run_daily.py all [flags]         # every stage, resuming the unfinished run if there is one
-venv/bin/python bin/run_daily.py <stage> [flags]     # one stage: find_vod fetch pick download layout render qa deliver upload
+| `venv/bin/python bin/run_daily.py <stage> [flags]` | one stage: `find_vod` `fetch` `pick` `download` `layout` `render` `qa` `thumbnail` `deliver` `upload` |
+| `venv/bin/python bin/run_daily.py thumbnail_queue [--run ID] [--only 01]` | generate missing Shorts thumbnails for pending clips in `state/upload_queue.json` |
 venv/bin/python bin/run_daily.py upload_queue        # upload the next daily batch from state/upload_queue.json (PT quota-aware)
 venv/bin/python bin/run_daily.py queue_status        # print queue counts, daily PT quota, and multi-day batch forecast
 venv/bin/python bin/run_daily.py enqueue --run ID    # add a finished run's clips to state/upload_queue.json
@@ -65,6 +66,7 @@ venv/bin/python bin/run_daily.py render_example examples/clips.json   # render-o
 | `--max-age-days N` | skip VODs uploaded more than N days ago |
 | `--clips N` / `--clips-per-hour [N]` | fixed count / `floor(VOD hours) * N` (default 1 per hour, clamped to `min_clips..max_clips`, max 6) |
 | `--layout auto\|smart\|face\|blur\|crop` | vertical layout, see section 4 (default `auto`, config key `layout`) |
+| `--thumb-mode edited\|best_frame\|off` | Shorts thumbnail mode (`edited` = clean frame + color pop + vignette + safe-zone Anton text; `best_frame` = clean frame + light pop, no text; `off` = skip) |
 | `--upload` / `--no-upload` | force or skip the `upload` stage during `all` (overrides `youtube.enabled`) |
 | `--privacy private\|unlisted\|public` | override `youtube.privacy_status` for this run |
 | `--schedule-hours N` | override `youtube.schedule_spacing_hours` (`0` = immediate; `> 0` sets staggered `publishAt` timestamps) |
@@ -110,7 +112,7 @@ retries up to `llm.retries` (3) times, feeding the validation error back to the 
 A run is a sequence of stages. Each stage reads/writes `work/<run>/run.json`, marks itself `done`, and is skipped on resume.
 
 ```
-find_vod -> fetch -> pick -> download -> layout -> render -> qa -> deliver -> upload (optional)
+find_vod -> fetch -> pick -> download -> layout -> render -> qa -> thumbnail -> deliver -> upload (optional)
 ```
 
 | Stage | Input | What it does | Output |
@@ -122,8 +124,9 @@ find_vod -> fetch -> pick -> download -> layout -> render -> qa -> deliver -> up
 | **layout** | one frame per clip + face detector | Chooses the vertical layout for each clip, see section 4. | `picks[].layout`; frames in `work/<run>/frames/` |
 | **render** | section files, layout, title/hook | Cuts the clip (`clips/NN.cut.mkv`) and jump-cuts dead-air silences (`jump_cut_silence`), transcribes with Whisper (`NN.words.json`), computes per-word energy (`loud` words highlighted red), generates adaptive pop-in `.ass` captions, applies `split` peak reaction punch-in zoom (`punch_in`) or `smart` motion+face tracking, masters audio (`acompressor` + `loudnorm` -14 LUFS), and encodes `1080x1920` H.264/AAC MP4. | `work/<run>/out/<title>.mp4` |
 | **qa** | rendered clips | Spec check with ffprobe (1080x1920, h264 High, yuv420p, aac 48 kHz, duration within limits, faststart, A/V length). Vision check: 3 frames (0 s, 1 s, middle) as one image to the model (hook readable? subject cut off? captions covering things? black/garbled?). On a failure it re-renders the clip once with an alternative layout. Also flags titles that name things not in the clip (see below). Spec errors block delivery; vision/title flags are recorded as issues only. | `work/<run>/qa/`, `picks[].qa` |
-| **deliver** | clips that passed the spec check | With `youtube.managed_storage: true` (default), stages MP4s internally into `state/queued_clips/<run>/` and skips Finder exports; otherwise copies MP4s and writes `Descriptions & Hashtags.txt` into `output_root`. Records the video in `state/used_videos.txt`, writes `logs/<run>.summary.md`, sends a notification, and auto-enqueues delivered clips into `state/upload_queue.json` (`youtube.auto_enqueue`). | `state/queued_clips/<run>/` or `output_root` |
-| **upload** | rendered/delivered clips + upload queue + YouTube OAuth token | Optional (runs during `all` only when `youtube.enabled` is true or `--upload` is passed, or standalone via `upload --run <id>`). Syncs the run to `state/upload_queue.json`, drains up to `max_uploads_per_run` (default 6) within the remaining Pacific-Time daily quota (`daily_upload_limit`, default 100/day, resetting at 00:00 PT), checkpoints each clip, returns any un-uploaded clips to the pending queue on error, mirrors results back to `run.json`, and deletes uploaded MP4s + finished `work/<run>/` intermediates when `auto_cleanup_after_upload` is true. | `state/upload_queue.json`, `picks[].youtube`, `uploaded` in `run.json` |
+| **thumbnail** | clean cut + layout (or rendered MP4) | Extracts candidate `1080x1920` frames (without burned captions when `.cut.mkv` exists), scores sharpness/exposure/YuNet faces/audio peaks, optionally asks the vision LLM (`pick_thumbnail`) for the best frame + 2–4 word headline + safe-zone placement, applies color/contrast pop + vignette + Anton text (`edited`) or light pop only (`best_frame`), and saves `<title>.jpg` under 2 MB. | `work/<run>/thumbs/`, `work/<run>/out/<title>.jpg`, `picks[].thumbnail` |
+| **deliver** | clips that passed the spec check | With `youtube.managed_storage: true` (default), stages MP4s (and `.jpg` thumbnails) internally into `state/queued_clips/<run>/` and skips Finder exports; otherwise copies MP4s + `.jpg` thumbnails and writes `Descriptions & Hashtags.txt` into `output_root`. Records the video in `state/used_videos.txt`, writes `logs/<run>.summary.md`, sends a notification, and auto-enqueues delivered clips into `state/upload_queue.json` (`youtube.auto_enqueue`). | `state/queued_clips/<run>/` or `output_root` |
+| **upload** | rendered/delivered clips + upload queue + YouTube OAuth token | Optional (runs during `all` only when `youtube.enabled` is true or `--upload` is passed, or standalone via `upload --run <id>`). Syncs the run to `state/upload_queue.json`, drains up to `max_uploads_per_run` (default 6) within the remaining Pacific-Time daily quota (`daily_upload_limit`, default 100/day, resetting at 00:00 PT), polls video processing and calls YouTube `thumbnails.set` when `thumbnail.upload_to_youtube` is true (never failing the video upload if `thumbnails.set` errors), checkpoints each clip, returns any un-uploaded clips to the pending queue on error, mirrors results back to `run.json`, and deletes uploaded MP4s/JPGs + finished `work/<run>/` intermediates when `auto_cleanup_after_upload` is true. | `state/upload_queue.json`, `picks[].youtube`, `uploaded` in `run.json` |
 
 The last line printed is `RESULT {json}` (ok, delivered_to, issues, stages_done). Exit code 2 means fewer clips than planned (still delivered).
 
@@ -230,6 +233,7 @@ work/<run>/          one folder per run id (<date>, <date>-2, <date>-manual, ...
 | `layout` | `auto` (default), `face`, `blur`, `crop` |
 | `render` | `encoder` (`libx264`/`videotoolbox`), `crf`, `sharpen_small_cam`, `hook_bar_h`, `hook_seconds`, `blur_sigma`, `blur_dim` |
 | `qa` | `use_vision`, `rerender_on_fail` |
+| `thumbnail` | `enabled`, `mode` (`edited`/`best_frame`/`off`), `upload_to_youtube`, `num_candidates`, `use_vision`, `text_overlay`, `text_max_words`, `color_pop`, `vignette`, `processing_wait_s`, `processing_poll_s`, `jpeg_quality` |
 | `deliver_batch_size` | 0 = all clips in the date folder; N = `Batch 1`, `Batch 2`, ... folders |
 | `youtube` | Direct YouTube Shorts, queue & storage settings (`enabled`, `client_secrets_path`, `token_path`, `queue_path`, `privacy_status`, `category_id`, `made_for_kids`, `append_shorts_hashtag`, `include_source_credit`, `schedule_spacing_hours`, `schedule_delay_minutes`, `notify_subscribers`, `default_language`, `max_uploads_per_run`, `auto_enqueue`, `auto_drain_on_all`, `daily_upload_limit`, `queue_order`, `managed_storage`, `auto_cleanup_after_upload`, `delete_files_on_remove`) |
 | `notify` | macOS notification when a run ends |
