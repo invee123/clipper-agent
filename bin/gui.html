@@ -1318,6 +1318,14 @@
       font-family: var(--font-mono);
     }
 
+    .queue-item-err {
+      font-size: 11px;
+      color: var(--danger-text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
     .queue-item-actions {
       display: flex;
       gap: 4px;
@@ -1738,6 +1746,7 @@
             <button type="button" class="primary small" id="btnQueueDrainNow">Drain next batch now</button>
             <button type="button" class="small" id="btnQueueDryRun">Dry-run</button>
             <button type="button" class="small" id="btnQueueTogglePause">Pause queue</button>
+            <button type="button" class="small hidden" id="btnQueueClearQuotaBlock">Clear quota block</button>
             <button type="button" class="small" id="btnQueueClearDone">Clear completed</button>
             <button type="button" class="small danger" id="btnQueueClearPending">Clear all pending</button>
           </div>
@@ -1776,7 +1785,7 @@
               <span>Auto-drain daily at 6:00 AM via macOS launchd (optional)</span>
               <span class="chevron" aria-hidden="true"></span>
             </summary>
-            <div class="default-note">Run once in Terminal to automatically upload up to 6 queued Shorts every day:</div>
+            <div class="default-note">Run once in Terminal to automatically upload queued Shorts batches every day:</div>
             <pre class="mini-code">sed -i '' "s/USERNAME/$(whoami)/g" launchd/com.clippipeline.upload-queue.plist
 cp launchd/com.clippipeline.upload-queue.plist ~/Library/LaunchAgents/
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-queue.plist</pre>
@@ -1862,7 +1871,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
                 </div>
               </div>
               <div class="banner info" style="margin: 10px 0 0 0;">
-                Note: Unverified OAuth apps upload as <strong>private drafts</strong> in YouTube Studio until verified by Google. Default quota is 10,000 units/day (~6 Shorts/day).
+                Note: Unverified OAuth apps upload as <strong>private drafts</strong> in YouTube Studio until verified by Google. YouTube Data API v3 grants a dedicated <strong>100 uploads/day</strong> quota bucket (resets 00:00 PT; channels without Studio Advanced Features may hit a lower ~10–15/day channel cap).
               </div>
             </details>
 
@@ -1892,7 +1901,11 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
                 </div>
                 <div class="field">
                   <label class="field-label" for="f-yt-cfg-daily-limit">Daily upload limit</label>
-                  <input type="number" id="f-yt-cfg-daily-limit" min="1" step="1" placeholder="6" />
+                  <input type="number" id="f-yt-cfg-daily-limit" min="1" step="1" placeholder="100" />
+                </div>
+                <div class="field">
+                  <label class="field-label" for="f-yt-cfg-max-per-run">Batch size (max per run)</label>
+                  <input type="number" id="f-yt-cfg-max-per-run" min="1" step="1" placeholder="6" />
                 </div>
                 <div class="field">
                   <label class="field-label" for="f-yt-cfg-queue-order">Queue order</label>
@@ -3205,7 +3218,8 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
           $("f-yt-cfg-enabled").checked = Boolean(s.enabled);
           $("f-yt-cfg-privacy").value = s.privacy_status || "private";
           $("f-yt-cfg-spacing").value = s.schedule_spacing_hours ?? 0;
-          $("f-yt-cfg-daily-limit").value = s.daily_upload_limit ?? 6;
+          $("f-yt-cfg-daily-limit").value = s.daily_upload_limit ?? 100;
+          $("f-yt-cfg-max-per-run").value = s.max_uploads_per_run ?? 6;
           if ([...$("f-yt-cfg-queue-order").options].some((o) => o.value === String(s.queue_order))) {
             $("f-yt-cfg-queue-order").value = String(s.queue_order);
           }
@@ -3240,7 +3254,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
           total: pending + failed,
           batches: plan.length,
           remaining_today: qu.remaining_today ?? 0,
-          daily_limit: qu.daily_limit ?? 6,
+          daily_limit: qu.daily_limit ?? 100,
           human_until_reset: qu.human_until_reset || "",
         };
       }
@@ -3271,6 +3285,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
         const instr = $("ytQueueInstruction");
         const btnTogglePause = $("btnQueueTogglePause");
         const btnDrain = $("btnQueueDrainNow");
+        const btnClearQuotaBlock = $("btnQueueClearQuotaBlock");
         const btnClearPending = $("btnQueueClearPending");
         const btnClearHistory = $("btnQueueClearHistory");
         const failedAlert = $("ytFailedAlert");
@@ -3291,14 +3306,18 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
         const counts = q.counts || {};
         const pending = counts.pending || 0;
         const failed = counts.failed || 0;
-        const limit = Math.max(1, qu.daily_limit || 6);
+        const limit = Math.max(1, qu.daily_limit || 100);
         const used = qu.used_today || 0;
         const rem = qu.remaining_today ?? Math.max(0, limit - used);
         const pct = Math.min(100, Math.round((used / limit) * 100));
 
         fill.style.width = `${pct}%`;
         fill.className = `quota-fill${rem === 0 ? " full" : ""}`;
-        qText.textContent = `Today (${qu.pt_date || ""} PT): ${used}/${limit} uploaded · ${rem} slot(s) remaining · resets in ${qu.human_until_reset || "—"} (00:00 PT)`;
+        const srcNote = qu.quota_source === "youtube_api"
+          ? " · synced from YouTube API"
+          : (qu.quota_blocked_today ? " · YouTube limit active" : "");
+        qText.textContent = `Today (${qu.pt_date || ""} PT): ${used}/${limit} uploaded · ${rem} slot(s) remaining · resets in ${qu.human_until_reset || "—"} (00:00 PT)${srcNote}`;
+        btnClearQuotaBlock.classList.toggle("hidden", !qu.quota_blocked_today);
 
         const stg = q.storage || {};
         const modeTxt = stg.managed_storage !== false ? "App-managed storage" : "Finder export + queue";
@@ -3363,11 +3382,15 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
               const titleEl = it.file_exists
                 ? `<button type="button" class="queue-item-title-btn" data-qpreview="${escapeHtml(it.id)}" title="Preview clip">${escapeHtml(it.title)}</button>`
                 : `<div class="queue-item-title">${escapeHtml(it.title)}${miss}</div>`;
+              const errEl = it.last_error
+                ? `<div class="queue-item-err" title="${escapeHtml(it.last_error)}">Returned to queue${it.attempts ? ` (attempt ${it.attempts})` : ""}: ${escapeHtml(it.last_error)}</div>`
+                : "";
               return `
                 <div class="queue-item">
                   <div class="queue-item-main">
                     ${titleEl}
                     <div class="queue-item-meta">${escapeHtml(it.id)} · ${escapeHtml(it.creator || "custom")}${escapeHtml(sz)}${escapeHtml(prio)}</div>
+                    ${errEl}
                   </div>
                   <div class="queue-item-actions">
                     <button type="button" data-qpreview="${escapeHtml(it.id)}" ${it.file_exists ? "" : "disabled"} title="${it.file_exists ? "Preview clip in app" : "MP4 file not found on disk"}">Preview</button>
@@ -3438,8 +3461,10 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
         } else {
           histList.innerHTML = batches.map((b) => {
             const qFlag = b.quota_hit ? " · quota hit" : "";
-            return `<div class="history-row">` +
-              `<span>${escapeHtml(b.batch_id)} — ${b.uploaded_count || 0}/${b.planned_count || 0} uploaded${b.failed_count ? `, ${b.failed_count} failed` : ""}${qFlag}</span>` +
+            const retFlag = b.returned_count ? ` · ${b.returned_count} returned to queue` : "";
+            const titleAttr = b.error ? ` title="${escapeHtml(b.error)}"` : "";
+            return `<div class="history-row"${titleAttr}>` +
+              `<span>${escapeHtml(b.batch_id)} — ${b.uploaded_count || 0}/${b.planned_count || 0} uploaded${b.failed_count ? `, ${b.failed_count} failed` : ""}${retFlag}${qFlag}</span>` +
               `<button type="button" class="small danger" data-hdel="${escapeHtml(b.batch_id)}" style="padding:1px 6px; font-size:10.5px;">Delete</button>` +
               `</div>`;
           }).join("");
@@ -4148,7 +4173,8 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
             enabled: $("f-yt-cfg-enabled").checked,
             privacy_status: $("f-yt-cfg-privacy").value,
             schedule_spacing_hours: $("f-yt-cfg-spacing").value === "" ? 0 : Number($("f-yt-cfg-spacing").value),
-            daily_upload_limit: $("f-yt-cfg-daily-limit").value === "" ? 6 : parseInt($("f-yt-cfg-daily-limit").value, 10),
+            daily_upload_limit: $("f-yt-cfg-daily-limit").value === "" ? 100 : parseInt($("f-yt-cfg-daily-limit").value, 10),
+            max_uploads_per_run: $("f-yt-cfg-max-per-run").value === "" ? 6 : parseInt($("f-yt-cfg-max-per-run").value, 10),
             queue_order: $("f-yt-cfg-queue-order").value,
             category_id: $("f-yt-cfg-category").value,
             auto_enqueue: $("f-yt-cfg-auto-enqueue").checked,
@@ -4221,6 +4247,10 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
       $("btnQueueTogglePause").addEventListener("click", () => {
         const isPaused = $("ytQueueStatePill").textContent === "Paused";
         queueAction(isPaused ? "resume" : "pause");
+      });
+
+      $("btnQueueClearQuotaBlock").addEventListener("click", () => {
+        queueAction("clear_quota_block");
       });
 
       $("btnQueueRefresh").addEventListener("click", () => {

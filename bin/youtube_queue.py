@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Persistent YouTube Shorts upload queue, Pacific-Time quota tracker, and batch planner.
 
-Decouples clip generation from YouTube's 6 Shorts/day (10,000 units/day) default API
-quota so users can generate unlimited clips/runs at once and drain 6/day automatically
-across days (resets at 00:00 America/Los_Angeles).
+Decouples clip generation from YouTube's Data API v3 upload limits (100 videos.insert
+calls/day dedicated quota bucket, resetting at 00:00 America/Los_Angeles) so users can
+generate unlimited clips/runs at once and drain batches automatically across days.
 """
 from collections import defaultdict, deque
 import datetime as dt
@@ -65,6 +65,9 @@ def _empty_queue():
         "version": 1,
         "paused": False,
         "quota_blocked_until_pt_date": None,
+        "quota_block_reason": None,
+        "quota_block_error": None,
+        "api_quota_hint": None,
         "daily_uploads_by_pt_date": {},
         "items": [],
         "batches": [],
@@ -87,6 +90,10 @@ def load_queue(queue_path):
     out["version"] = int(raw.get("version") or 1)
     out["paused"] = bool(raw.get("paused", False))
     out["quota_blocked_until_pt_date"] = raw.get("quota_blocked_until_pt_date") or None
+    out["quota_block_reason"] = raw.get("quota_block_reason") or None
+    out["quota_block_error"] = raw.get("quota_block_error") or None
+    if isinstance(raw.get("api_quota_hint"), dict):
+        out["api_quota_hint"] = dict(raw["api_quota_hint"])
     if isinstance(raw.get("daily_uploads_by_pt_date"), dict):
         out["daily_uploads_by_pt_date"] = {
             str(k): int(v) for k, v in raw["daily_uploads_by_pt_date"].items() if isinstance(v, (int, float)) and v >= 0
@@ -114,7 +121,7 @@ def daily_quota_status(queue_data, yt_cfg, now_utc=None):
     """Compute today's Pacific-Time upload usage and remaining quota slots."""
     reset = next_pt_reset_info(now_utc)
     pt_d = reset["pt_date"]
-    limit = max(1, int(yt_cfg.get("daily_upload_limit") or 6))
+    limit = max(1, int(yt_cfg.get("daily_upload_limit") or YT.DEFAULT_DAILY_UPLOAD_LIMIT))
 
     by_date = queue_data.get("daily_uploads_by_pt_date") or {}
     recorded = int(by_date.get(pt_d) or 0)
@@ -124,13 +131,33 @@ def daily_quota_status(queue_data, yt_cfg, now_utc=None):
     )
     used_today = max(recorded, item_count)
     quota_blocked_today = (queue_data.get("quota_blocked_until_pt_date") == pt_d)
-    remaining_today = 0 if quota_blocked_today else max(0, limit - used_today)
+
+    api_hint = queue_data.get("api_quota_hint")
+    has_api_hint = (
+        isinstance(api_hint, dict)
+        and api_hint.get("pt_date") == pt_d
+        and isinstance(api_hint.get("remaining"), int)
+        and not isinstance(api_hint.get("remaining"), bool)
+        and api_hint["remaining"] >= 0
+    )
+    if has_api_hint:
+        hint_limit = api_hint.get("limit")
+        if isinstance(hint_limit, int) and not isinstance(hint_limit, bool) and hint_limit > 0:
+            limit = hint_limit
+        remaining_today = 0 if quota_blocked_today else max(0, int(api_hint["remaining"]))
+        quota_source = "youtube_limit_error" if quota_blocked_today else "youtube_api"
+    else:
+        remaining_today = 0 if quota_blocked_today else max(0, limit - used_today)
+        quota_source = "youtube_limit_error" if quota_blocked_today else "local_estimate"
 
     return {
         "daily_limit": limit,
         "used_today": used_today,
         "remaining_today": remaining_today,
         "quota_blocked_today": quota_blocked_today,
+        "quota_block_reason": queue_data.get("quota_block_reason") if quota_blocked_today else None,
+        "quota_block_error": queue_data.get("quota_block_error") if quota_blocked_today else None,
+        "quota_source": quota_source,
         "pt_date": pt_d,
         "next_reset_utc": reset["next_reset_utc"],
         "seconds_until_reset": reset["seconds_until_reset"],
@@ -245,13 +272,16 @@ def plan_upload_batches(queue_data, yt_cfg, now_utc=None, connected=None):
 
         idx = 0
         day_offset = 0 if rem > 0 else 1
+        day_remaining = rem if rem > 0 else limit
         batch_num = 1
         while idx < len(ordered):
-            slot_cap = min(rem, max_per_run) if (day_offset == 0 and rem > 0) else limit
-            if slot_cap <= 0:
-                slot_cap = limit
+            if day_remaining <= 0:
+                day_offset += 1
+                day_remaining = limit
+            slot_cap = min(day_remaining, max_per_run)
             chunk = ordered[idx: idx + slot_cap]
             idx += len(chunk)
+            day_remaining -= len(chunk)
             target_date = today_date + dt.timedelta(days=day_offset)
             if day_offset == 0:
                 label = f"Batch {batch_num} — Today ({target_date.isoformat()} PT)"
@@ -268,7 +298,6 @@ def plan_upload_batches(queue_data, yt_cfg, now_utc=None, connected=None):
                 "items": [_compact_plan_item(x) for x in chunk],
             })
             batch_num += 1
-            day_offset += 1
 
     # Human-readable instruction telling the user exact state and next action
     if connected is False:
@@ -291,16 +320,31 @@ def plan_upload_batches(queue_data, yt_cfg, now_utc=None, connected=None):
         )
     elif quota["remaining_today"] > 0:
         b1 = plan[0]
+        today_batches = [b for b in plan if b.get("pt_date") == quota["pt_date"]]
+        future_batches = [b for b in plan if b.get("pt_date") != quota["pt_date"]]
         if len(plan) == 1:
             instruction = (
                 f"Ready to upload Batch 1 ({b1['count']} clip(s)) now — {quota['remaining_today']}/{quota['daily_limit']} "
                 "slots available today."
             )
+        elif not future_batches:
+            instruction = (
+                f"Ready to upload Batch 1 ({b1['count']} clip(s)) now; {len(today_batches) - 1} more batch(es) "
+                f"({counts['pending'] - b1['count']} clip(s)) can also be submitted today "
+                f"({quota['remaining_today']}/{quota['daily_limit']} slots left today)."
+            )
         else:
             instruction = (
-                f"Ready to upload Batch 1 ({b1['count']} clip(s)) today; remaining {counts['pending'] - b1['count']} "
-                f"clip(s) will upload across {len(plan) - 1} future daily batch(es) ({quota['daily_limit']}/day, resets at midnight PT)."
+                f"Ready to upload Batch 1 ({b1['count']} clip(s)) now ({len(today_batches)} batch(es) fit today); "
+                f"{len(future_batches)} more batch(es) scheduled for future day(s) ({quota['daily_limit']}/day, resets at midnight PT)."
             )
+    elif quota.get("quota_blocked_today"):
+        err_snip = str(quota.get("quota_block_error") or "YouTube reported upload limit reached")[:160]
+        instruction = (
+            f"YouTube upload limit reached today ({err_snip}). "
+            f"{counts['pending']} clip(s) remain in queue across {len(plan)} batch(es) — "
+            f"retry after reset in {quota['human_until_reset']} (00:00 PT) or clear the quota block."
+        )
     else:
         instruction = (
             f"Daily limit reached ({quota['used_today']}/{quota['daily_limit']} used today). "
@@ -768,6 +812,11 @@ def mutate_queue(
             raise ValueError(f"Queue item not found: {item_id}")
         max_prio = max((int(it.get("priority") or 0) for it in q["items"]), default=0)
         hit["priority"] = max_prio + 1
+    elif act == "clear_quota_block":
+        q["quota_blocked_until_pt_date"] = None
+        q["quota_block_reason"] = None
+        q["quota_block_error"] = None
+        q["api_quota_hint"] = None
     else:
         raise ValueError(f"Unsupported queue action: {action}")
 
@@ -938,8 +987,6 @@ def drain_queue(
         len(batch_items), spacing_hours, delay_minutes=yt_cfg.get("schedule_delay_minutes", 30)
     )
 
-    access_token, _ = YT.get_valid_access_token(yt_cfg["client_secrets_path"], yt_cfg["token_path"])
-
     pt_d = quota["pt_date"]
     seq = sum(1 for b in (q.get("batches") or []) if b.get("pt_date") == pt_d) + 1
     batch_id = f"{pt_d}-b{seq:02d}"
@@ -951,27 +998,71 @@ def drain_queue(
         "planned_count": len(batch_items),
         "uploaded_count": 0,
         "failed_count": 0,
+        "returned_count": 0,
         "quota_hit": False,
+        "error": None,
         "items": [],
     }
 
+    try:
+        access_token, _ = YT.get_valid_access_token(yt_cfg["client_secrets_path"], yt_cfg["token_path"])
+    except Exception as e:
+        err_msg = str(e)
+        for it in batch_items:
+            it["status"] = "pending"
+            it["attempts"] = int(it.get("attempts") or 0) + 1
+            it["last_error"] = err_msg
+            batch_rec["items"].append({"id": it["id"], "status": "returned", "error": err_msg})
+        batch_rec["failed_count"] = len(batch_items)
+        batch_rec["returned_count"] = len(batch_items)
+        batch_rec["error"] = err_msg
+        batch_rec["ended_at"] = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        q["batches"].append(batch_rec)
+        if len(q["batches"]) > 100:
+            q["batches"] = q["batches"][-100:]
+        save_queue(queue_path, q)
+        log(f"  batch {batch_id} FAILED before upload ({err_msg}) — returned all {len(batch_items)} clip(s) to queue.")
+        plan = plan_upload_batches(q, yt_cfg)
+        return {
+            "ok": False,
+            "error": err_msg,
+            "paused": bool(q.get("paused")),
+            "quota_exhausted": False,
+            "quota_hit": False,
+            "batch": batch_rec,
+            "uploaded_items": [],
+            "failed_items": list(batch_items),
+            "returned_items": list(batch_items),
+            "uploaded_count": 0,
+            "failed_count": len(batch_items),
+            "returned_count": len(batch_items),
+            "deferred_count": plan["counts"]["pending"],
+            "quota": plan["quota"],
+            "plan": plan,
+        }
+
     uploaded_items = []
     failed_items = []
+    returned_items = []
     quota_hit = False
+    batch_error = None
     total_cleanup = {"files_deleted": 0, "bytes_freed": 0, "runs_cleaned": 0}
 
     log(f"  draining batch {batch_id}: {len(batch_items)} clip(s) (order={order_mode}, {remaining}/{quota['daily_limit']} slots left today)")
-    for it, pub_at in zip(batch_items, sched_times):
+    for idx_in_batch, (it, pub_at) in enumerate(zip(batch_items, sched_times)):
         mp4 = resolve_item_mp4(it)
         if not mp4:
+            err_msg = "MP4 file not found on disk"
             it["attempts"] = int(it.get("attempts") or 0) + 1
-            it["last_error"] = "MP4 file not found on disk"
-            it["status"] = "failed"
+            it["last_error"] = err_msg
+            it["status"] = "pending"
             failed_items.append(it)
+            returned_items.append(it)
             batch_rec["failed_count"] += 1
-            batch_rec["items"].append({"id": it["id"], "status": "failed", "error": it["last_error"]})
+            batch_rec["returned_count"] += 1
+            batch_rec["items"].append({"id": it["id"], "status": "returned", "error": err_msg})
             save_queue(queue_path, q)
-            log(f"    [{it['id']}] FAILED: MP4 file not found ({it.get('file_path')})")
+            log(f"    [{it['id']}] FAILED: MP4 file not found ({it.get('file_path')}) — returned to queue.")
             continue
 
         vod_info = {"url": it["vod_url"]} if it.get("vod_url") else None
@@ -985,24 +1076,76 @@ def drain_queue(
         try:
             res = YT.upload_video(access_token, mp4, body, notify_subscribers=notify_subs, log=log)
         except YT.YouTubeQuotaError as e:
+            err_msg = str(e)
             quota_hit = True
+            batch_error = err_msg
             q["quota_blocked_until_pt_date"] = pt_d
+            q["quota_block_reason"] = getattr(e, "reason", "") or "quotaExceeded"
+            q["quota_block_error"] = err_msg
             batch_rec["quota_hit"] = True
-            batch_rec["items"].append({"id": it["id"], "status": "deferred", "error": str(e)})
+            batch_rec["error"] = err_msg
+            for rem_idx, rem_it in enumerate(batch_items[idx_in_batch:]):
+                rem_it["status"] = "pending"
+                if rem_idx == 0:
+                    rem_it["last_error"] = err_msg
+                returned_items.append(rem_it)
+                batch_rec["returned_count"] += 1
+                batch_rec["items"].append({
+                    "id": rem_it["id"],
+                    "status": "returned",
+                    "error": err_msg if rem_idx == 0 else "Deferred after quota/limit hit — returned to queue",
+                })
             save_queue(queue_path, q)
-            log(f"    QUOTA REACHED: {e} — pausing today's batch; remaining clips stay pending until 00:00 PT.")
+            log(
+                f"    QUOTA REACHED: {err_msg} — returned {len(batch_items) - idx_in_batch} "
+                "un-uploaded clip(s) to queue until 00:00 PT."
+            )
             break
-        except YT.YouTubeError as e:
-            it["attempts"] = int(it.get("attempts") or 0) + 1
-            it["last_error"] = str(e)
-            if it["attempts"] >= 3:
-                it["status"] = "failed"
-            failed_items.append(it)
-            batch_rec["failed_count"] += 1
-            batch_rec["items"].append({"id": it["id"], "status": it["status"], "error": str(e)})
+        except YT.YouTubeAuthError as e:
+            err_msg = str(e)
+            batch_error = err_msg
+            batch_rec["error"] = err_msg
+            for rem_idx, rem_it in enumerate(batch_items[idx_in_batch:]):
+                rem_it["status"] = "pending"
+                if rem_idx == 0:
+                    rem_it["attempts"] = int(rem_it.get("attempts") or 0) + 1
+                    rem_it["last_error"] = err_msg
+                    failed_items.append(rem_it)
+                    batch_rec["failed_count"] += 1
+                returned_items.append(rem_it)
+                batch_rec["returned_count"] += 1
+                batch_rec["items"].append({
+                    "id": rem_it["id"],
+                    "status": "returned",
+                    "error": err_msg if rem_idx == 0 else "Batch stopped after auth error — returned to queue",
+                })
             save_queue(queue_path, q)
-            log(f"    [{it['id']}] upload error (attempt {it['attempts']}): {e}")
+            log(
+                f"    AUTH ERROR: {err_msg} — stopped batch and returned "
+                f"{len(batch_items) - idx_in_batch} un-uploaded clip(s) to queue."
+            )
+            break
+        except (YT.YouTubeError, Exception) as e:
+            err_msg = str(e)
+            it["attempts"] = int(it.get("attempts") or 0) + 1
+            it["last_error"] = err_msg
+            it["status"] = "pending"
+            failed_items.append(it)
+            returned_items.append(it)
+            batch_rec["failed_count"] += 1
+            batch_rec["returned_count"] += 1
+            batch_rec["items"].append({"id": it["id"], "status": "returned", "error": err_msg})
+            save_queue(queue_path, q)
+            log(f"    [{it['id']}] upload error (attempt {it['attempts']}, returned to queue): {err_msg}")
             continue
+
+        quota_hint = res.pop("quota_hint", None)
+        if isinstance(quota_hint, dict) and isinstance(quota_hint.get("remaining"), int) and not isinstance(quota_hint.get("remaining"), bool):
+            q["api_quota_hint"] = {
+                **quota_hint,
+                "pt_date": pt_d,
+                "observed_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            }
 
         it["status"] = "uploaded"
         it["last_error"] = None
@@ -1029,6 +1172,11 @@ def drain_queue(
             if (bf + bf_w) > 0:
                 log(f"    auto-cleanup freed {_format_bytes(bf + bf_w)}")
 
+    batch_ok = (len(failed_items) == 0 and not batch_error and not (quota_hit and len(uploaded_items) == 0))
+    summary_err = batch_error or (failed_items[0].get("last_error") if failed_items else None)
+    if not batch_ok and summary_err and not batch_rec.get("error"):
+        batch_rec["error"] = summary_err
+
     batch_rec["ended_at"] = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     q["batches"].append(batch_rec)
     if len(q["batches"]) > 100:
@@ -1038,14 +1186,18 @@ def drain_queue(
     plan = plan_upload_batches(q, yt_cfg)
     log(f"  {plan['instruction']}")
     return {
-        "ok": True,
+        "ok": batch_ok,
+        "error": summary_err,
         "paused": bool(q.get("paused")),
         "quota_exhausted": False,
         "quota_hit": quota_hit,
         "batch": batch_rec,
         "uploaded_items": uploaded_items,
         "failed_items": failed_items,
+        "returned_items": returned_items,
         "uploaded_count": len(uploaded_items),
+        "failed_count": len(failed_items),
+        "returned_count": len(returned_items),
         "deferred_count": plan["counts"]["pending"],
         "cleanup": total_cleanup,
         "quota": plan["quota"],

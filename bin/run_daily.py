@@ -2715,6 +2715,11 @@ def st_upload(ctx):
         bid = (res.get("batch") or {}).get("batch_id") or ""
         notify("YouTube Shorts uploaded", f"Uploaded {res['uploaded_count']} Short(s) ({bid})")
 
+    if not res.get("ok") and res.get("error"):
+        ctx.issue(f"YouTube upload batch error (un-uploaded clips returned to queue): {res['error']}")
+        if ctx.args.cmd == "upload":
+            raise RuntimeError(res["error"])
+
     still_pending = any(not (p.get("youtube") or {}).get("video_id") for p, _ in eligible)
     return not (bool(only) or still_pending)
 
@@ -3031,10 +3036,13 @@ def main():
                 bid = (res.get("batch") or {}).get("batch_id") or ""
                 notify("YouTube Shorts uploaded", f"Uploaded {res['uploaded_count']} Short(s) ({bid})")
             yt_urls = [it["youtube"]["url"] for it in (res.get("uploaded_items") or []) if it.get("youtube")]
+            ok = bool(res.get("ok", True))
             result.update({
-                "ok": True,
+                "ok": ok,
                 "batch": res.get("batch"),
                 "clips_uploaded": res.get("uploaded_count", 0),
+                "clips_failed": res.get("failed_count", len(res.get("failed_items") or [])),
+                "returned_to_queue": res.get("returned_count", 0),
                 "youtube_urls": yt_urls,
                 "deferred_count": res.get("deferred_count", 0),
                 "quota": res.get("quota"),
@@ -3043,7 +3051,9 @@ def main():
                 "quota_hit": bool(res.get("quota_hit")),
                 "paused": bool(res.get("paused")),
             })
-            code = 0
+            if res.get("error"):
+                result["error"] = str(res["error"])[:500]
+            code = 0 if ok else 1
         elif a.cmd == "retrim":
             # re-trim cuts to complete beats, then retitle; afterwards re-run layout/render/qa/deliver (or `all`)
             if not ctx.run.get("picks") or not ctx.run.get("fetch"):

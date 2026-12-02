@@ -39,6 +39,9 @@ YT_UPLOAD_URL = "https://www.googleapis.com/upload/youtube/v3/videos"
 PRIVACY_MODES = ("private", "unlisted", "public")
 QUEUE_ORDERS = ("round_robin", "fifo")
 
+DEFAULT_MAX_UPLOADS_PER_RUN = 6
+DEFAULT_DAILY_UPLOAD_LIMIT = 100
+
 DEFAULT_YOUTUBE_CFG = {
     "enabled": False,
     "client_secrets_path": "state/youtube_client_secret.json",
@@ -53,10 +56,10 @@ DEFAULT_YOUTUBE_CFG = {
     "schedule_delay_minutes": 30,
     "notify_subscribers": True,
     "default_language": "en",
-    "max_uploads_per_run": 6,
+    "max_uploads_per_run": DEFAULT_MAX_UPLOADS_PER_RUN,
     "auto_enqueue": True,
     "auto_drain_on_all": True,
-    "daily_upload_limit": 6,
+    "daily_upload_limit": DEFAULT_DAILY_UPLOAD_LIMIT,
     "queue_order": "round_robin",
     "managed_storage": True,
     "auto_cleanup_after_upload": True,
@@ -96,6 +99,10 @@ class YouTubeAuthError(YouTubeError):
 class YouTubeQuotaError(YouTubeError):
     """YouTube Data API daily quota or upload limit exceeded."""
 
+    def __init__(self, message, reason=""):
+        super().__init__(message)
+        self.reason = str(reason or "")
+
 
 def _resolve_path(raw_path, base_dir):
     s = str(raw_path or "").strip()
@@ -133,15 +140,15 @@ def resolve_youtube_cfg(cfg, work_root):
     merged["notify_subscribers"] = bool(merged.get("notify_subscribers", True))
     merged["default_language"] = str(merged.get("default_language") or "en").strip()
     try:
-        merged["max_uploads_per_run"] = max(1, int(merged.get("max_uploads_per_run", 6) or 6))
+        merged["max_uploads_per_run"] = max(1, int(merged.get("max_uploads_per_run", DEFAULT_MAX_UPLOADS_PER_RUN) or DEFAULT_MAX_UPLOADS_PER_RUN))
     except (TypeError, ValueError):
-        merged["max_uploads_per_run"] = 6
+        merged["max_uploads_per_run"] = DEFAULT_MAX_UPLOADS_PER_RUN
     merged["auto_enqueue"] = bool(merged.get("auto_enqueue", True))
     merged["auto_drain_on_all"] = bool(merged.get("auto_drain_on_all", True))
     try:
-        merged["daily_upload_limit"] = max(1, int(merged.get("daily_upload_limit", 6) or 6))
+        merged["daily_upload_limit"] = max(1, int(merged.get("daily_upload_limit", DEFAULT_DAILY_UPLOAD_LIMIT) or DEFAULT_DAILY_UPLOAD_LIMIT))
     except (TypeError, ValueError):
-        merged["daily_upload_limit"] = 6
+        merged["daily_upload_limit"] = DEFAULT_DAILY_UPLOAD_LIMIT
     qorder = str(merged.get("queue_order") or "round_robin").strip().lower()
     merged["queue_order"] = qorder if qorder in QUEUE_ORDERS else "round_robin"
     merged["managed_storage"] = bool(merged.get("managed_storage", True))
@@ -360,6 +367,40 @@ def _extract_google_error(resp):
     return msg, reason
 
 
+def extract_quota_headers(resp):
+    """Parse standard rate-limit / quota headers if present on an API response."""
+    if resp is None or not getattr(resp, "headers", None):
+        return None
+    lower = {str(k).lower(): str(v).strip() for k, v in resp.headers.items() if k and v is not None}
+
+    rem = None
+    for key in ("x-ratelimit-remaining", "ratelimit-remaining", "x-quota-remaining"):
+        raw = lower.get(key)
+        if raw is not None and raw != "":
+            try:
+                val = int(float(raw))
+                if val >= 0:
+                    rem = val
+                    break
+            except (TypeError, ValueError):
+                pass
+    if rem is None:
+        return None
+
+    out = {"remaining": rem}
+    for key in ("x-ratelimit-limit", "ratelimit-limit", "x-quota-limit"):
+        raw = lower.get(key)
+        if raw is not None and raw != "":
+            try:
+                val = int(float(raw))
+                if val > 0:
+                    out["limit"] = val
+                    break
+            except (TypeError, ValueError):
+                pass
+    return out
+
+
 def exchange_code_for_token(client_info, code, redirect_uri, code_verifier, timeout=30):
     """Exchange OAuth authorization code + PKCE verifier for access & refresh tokens."""
     token_uri = client_info.get("token_uri") or GOOGLE_TOKEN_URL
@@ -483,7 +524,7 @@ def fetch_channel_info(access_token, timeout=20):
     if resp.status_code != 200:
         msg, reason = _extract_google_error(resp)
         if reason in ("quotaExceeded", "dailyLimitExceeded"):
-            raise YouTubeQuotaError(f"YouTube API quota exceeded: {msg}")
+            raise YouTubeQuotaError(f"YouTube API quota exceeded: {msg}", reason=reason)
         raise YouTubeAuthError(f"YouTube channel check failed ({resp.status_code}): {msg}")
 
     data = resp.json()
@@ -977,7 +1018,7 @@ def upload_video(
     if init_resp.status_code not in (200, 201):
         msg, reason = _extract_google_error(init_resp)
         if reason in ("quotaExceeded", "uploadLimitExceeded", "dailyLimitExceeded"):
-            raise YouTubeQuotaError(f"YouTube upload quota/limit reached ({reason}): {msg}")
+            raise YouTubeQuotaError(f"YouTube upload quota/limit reached ({reason}): {msg}", reason=reason)
         if init_resp.status_code in (401, 403) and reason in ("authError", "unauthorized", "forbidden"):
             raise YouTubeAuthError(f"YouTube upload unauthorized ({init_resp.status_code}): {msg}")
         raise YouTubeError(f"YouTube upload init failed ({init_resp.status_code}): {msg}")
@@ -1041,7 +1082,7 @@ def upload_video(
             if resp.status_code in (429, 500, 502, 503, 504):
                 msg, reason = _extract_google_error(resp)
                 if reason in ("quotaExceeded", "uploadLimitExceeded", "dailyLimitExceeded"):
-                    raise YouTubeQuotaError(f"YouTube upload quota/limit reached ({reason}): {msg}")
+                    raise YouTubeQuotaError(f"YouTube upload quota/limit reached ({reason}): {msg}", reason=reason)
                 retries += 1
                 if retries > max_retries:
                     raise YouTubeError(f"Upload failed after {max_retries} retries ({resp.status_code}): {msg}")
@@ -1057,7 +1098,7 @@ def upload_video(
 
             msg, reason = _extract_google_error(resp)
             if reason in ("quotaExceeded", "uploadLimitExceeded", "dailyLimitExceeded"):
-                raise YouTubeQuotaError(f"YouTube upload quota/limit reached ({reason}): {msg}")
+                raise YouTubeQuotaError(f"YouTube upload quota/limit reached ({reason}): {msg}", reason=reason)
             raise YouTubeError(f"YouTube upload chunk rejected ({resp.status_code}): {msg}")
 
     if final_resp is None:
@@ -1070,7 +1111,7 @@ def upload_video(
 
     st = data.get("status") or {}
     snip = data.get("snippet") or {}
-    return {
+    result = {
         "video_id": vid,
         "url": f"https://youtube.com/shorts/{vid}",
         "studio_url": f"https://studio.youtube.com/video/{vid}/edit",
@@ -1079,3 +1120,7 @@ def upload_video(
         "publish_at": st.get("publishAt") or metadata_body["status"].get("publishAt"),
         "uploaded_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
+    quota_hint = extract_quota_headers(final_resp) or extract_quota_headers(init_resp)
+    if quota_hint:
+        result["quota_hint"] = quota_hint
+    return result
