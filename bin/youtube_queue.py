@@ -198,13 +198,21 @@ def order_pending_items(items, mode="round_robin"):
 
 
 def _compact_plan_item(item):
+    mp4 = resolve_item_mp4(item)
+    file_size = None
+    if mp4:
+        try:
+            file_size = os.path.getsize(mp4)
+        except OSError:
+            file_size = None
     return {
         "id": item.get("id"),
         "run_id": item.get("run_id"),
         "clip_n": item.get("clip_n"),
         "creator": item.get("creator") or "",
         "title": item.get("title_note") or item.get("title") or item.get("id"),
-        "file_exists": resolve_item_mp4(item) is not None,
+        "file_exists": mp4 is not None,
+        "file_size": file_size,
         "priority": int(item.get("priority") or 0),
         "status": item.get("status") or "pending",
         "attempts": int(item.get("attempts") or 0),
@@ -506,7 +514,7 @@ def _is_strictly_inside(child_real, parent_real):
         return False
 
 
-def _is_safe_mp4_path(path, work_root, output_root=None):
+def is_safe_mp4_path(path, work_root, output_root=None):
     """Verify path is an existing .mp4 strictly inside app-managed directories."""
     if not path or not os.path.isfile(path) or not str(path).lower().endswith(".mp4"):
         return False
@@ -518,6 +526,9 @@ def _is_safe_mp4_path(path, work_root, output_root=None):
     if output_root:
         allowed.append(os.path.realpath(os.path.expanduser(str(output_root))))
     return any(_is_strictly_inside(real_p, root) for root in allowed)
+
+
+_is_safe_mp4_path = is_safe_mp4_path
 
 
 def delete_item_files(item, work_root, output_root=None):

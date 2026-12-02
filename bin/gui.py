@@ -1087,6 +1087,44 @@ class Runner:
 RUNNER = Runner()
 
 
+def parse_byte_range(range_header, file_size):
+    """Parse a single HTTP Range header ('bytes=...') into (start, end) inclusive, or None."""
+    if not range_header:
+        return None
+    hdr = str(range_header).strip()
+    if not hdr.lower().startswith("bytes="):
+        return None
+    spec = hdr[6:].strip()
+    if "," in spec:
+        return None
+    m = re.match(r"^(\d*)-(\d*)$", spec)
+    if not m:
+        raise ValueError("Invalid range")
+    start_s, end_s = m.group(1), m.group(2)
+    if not start_s and not end_s:
+        raise ValueError("Invalid range")
+    if file_size <= 0:
+        raise ValueError("Range not satisfiable")
+    if start_s == "":
+        suffix = int(end_s)
+        if suffix <= 0:
+            raise ValueError("Invalid range")
+        start = max(0, file_size - suffix)
+        end = file_size - 1
+    elif end_s == "":
+        start = int(start_s)
+        if start >= file_size:
+            raise ValueError("Range not satisfiable")
+        end = file_size - 1
+    else:
+        start = int(start_s)
+        end = int(end_s)
+        if start >= file_size or end < start:
+            raise ValueError("Range not satisfiable")
+        end = min(end, file_size - 1)
+    return start, end
+
+
 class GUIHandler(BaseHTTPRequestHandler):
     server_version = "ClipperGUI/1.0"
 
@@ -1156,6 +1194,92 @@ class GUIHandler(BaseHTTPRequestHandler):
             "items": q_data.get("items") or [],
             "batches": (q_data.get("batches") or [])[-15:],
         }
+
+    def _serve_queue_video(self, qs, head_only=False):
+        def _send_err(code, msg):
+            if head_only:
+                self.send_response(code)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            else:
+                self._send_json(code, {"ok": False, "error": msg})
+
+        item_id = (qs.get("id") or [""])[0].strip()
+        cfg_param = (qs.get("config") or [None])[0]
+        if not item_id:
+            _send_err(400, "id query parameter is required")
+            return
+
+        _, cfg, work_root, _, output_root, config_error = _load_cfg_and_roots(cfg_param)
+        if config_error:
+            _send_err(400, config_error)
+            return
+
+        yt_cfg = YT.resolve_youtube_cfg(cfg, work_root)
+        q_data = YQ.load_queue(yt_cfg["queue_path"])
+        item = next((it for it in (q_data.get("items") or []) if it.get("id") == item_id), None)
+        if not item:
+            _send_err(404, f"Queue item not found: {item_id}")
+            return
+
+        mp4_path = YQ.resolve_item_mp4(item)
+        if not mp4_path or not YQ.is_safe_mp4_path(mp4_path, work_root, output_root=output_root):
+            _send_err(404, f"Clip MP4 not found for {item_id}")
+            return
+
+        try:
+            file_size = os.path.getsize(mp4_path)
+        except OSError:
+            _send_err(404, f"Clip MP4 not found for {item_id}")
+            return
+
+        try:
+            byte_range = parse_byte_range(self.headers.get("Range"), file_size)
+        except ValueError:
+            self.send_response(416)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Range", f"bytes */{file_size}")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+
+        if byte_range is not None:
+            start, end = byte_range
+            status = 206
+            length = end - start + 1
+            content_range = f"bytes {start}-{end}/{file_size}"
+        else:
+            start = 0
+            status = 200
+            length = file_size
+            content_range = None
+
+        self.send_response(status)
+        self.send_header("Content-Type", "video/mp4")
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(length))
+        if content_range:
+            self.send_header("Content-Range", content_range)
+        self.end_headers()
+
+        if head_only or length == 0:
+            return
+
+        try:
+            with open(mp4_path, "rb") as f:
+                f.seek(start)
+                remaining = length
+                while remaining > 0:
+                    chunk = f.read(min(65536, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            return
 
     def _handle_oauth_callback(self, qs):
         err = (qs.get("error") or [""])[0]
@@ -1266,6 +1390,10 @@ class GUIHandler(BaseHTTPRequestHandler):
             self._send_json(200, self._youtube_queue_payload(cfg_param))
             return
 
+        if path == "/api/youtube/queue/video":
+            self._serve_queue_video(qs, head_only=False)
+            return
+
         if path == "/api/youtube/oauth/callback":
             self._handle_oauth_callback(qs)
             return
@@ -1284,6 +1412,17 @@ class GUIHandler(BaseHTTPRequestHandler):
             return
 
         self._send_json(404, {"ok": False, "error": f"Not found: {path}"})
+
+    def do_HEAD(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query)
+        if path == "/api/youtube/queue/video":
+            self._serve_queue_video(qs, head_only=True)
+            return
+        self.send_response(404)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def do_POST(self):
         path = urllib.parse.urlparse(self.path).path
