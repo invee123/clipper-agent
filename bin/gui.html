@@ -1708,142 +1708,169 @@
           </div>
         </section>
 
-        <!-- YOUTUBE UPLOAD DRAWER -->
+        <!-- UPLOAD QUEUE CARD -->
+        <section class="card" id="ytQueueSection">
+          <div class="card-header">
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <h2 class="card-title">Upload queue</h2>
+              <span class="pill" id="ytQueueStatePill">Loading...</span>
+            </div>
+            <button type="button" class="small" id="btnQueueRefresh">Refresh</button>
+          </div>
+
+          <div class="quota-wrap">
+            <div class="quota-bar"><div class="quota-fill" id="ytQuotaFill"></div></div>
+            <div class="default-note" id="ytQuotaText">Checking daily Pacific-Time quota...</div>
+            <div class="default-note" id="ytStorageText"></div>
+          </div>
+
+          <div id="ytQueueInstruction" class="banner info" style="margin-bottom: 10px;">Loading queue plan...</div>
+          <div id="ytQueueMsgBanner" class="banner hidden" style="margin-bottom: 10px;"></div>
+
+          <div id="ytFailedAlert" class="banner error hidden" style="margin-bottom: 10px;">
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+              <span id="ytFailedText"></span>
+              <button type="button" class="small" id="btnQueueRetryFailed">Retry all failed</button>
+            </div>
+          </div>
+
+          <div class="cta-row" style="margin: 0 0 10px 0;">
+            <button type="button" class="primary small" id="btnQueueDrainNow">Drain next batch now</button>
+            <button type="button" class="small" id="btnQueueDryRun">Dry-run</button>
+            <button type="button" class="small" id="btnQueueTogglePause">Pause queue</button>
+            <button type="button" class="small" id="btnQueueClearDone">Clear completed</button>
+            <button type="button" class="small danger" id="btnQueueClearPending">Clear all pending</button>
+          </div>
+
+          <div id="ytBatchPlan" class="batch-list"></div>
+
+          <details class="yt-wizard" id="ytEnqueueDetails" style="margin-top: 10px; margin-bottom: 0;">
+            <summary>
+              <span>Add a finished run to queue</span>
+              <span class="chevron" aria-hidden="true"></span>
+            </summary>
+            <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+              <select id="ytEnqueueRunSelect" style="flex: 1; min-width: 220px;">
+                <option value="">Select a finished run to enqueue...</option>
+              </select>
+              <button type="button" class="small" id="btnQueueEnqueueRun">Add run to queue</button>
+            </div>
+          </details>
+
+          <details class="yt-wizard" id="ytBatchHistoryDetails" style="margin-top: 10px; margin-bottom: 0;">
+            <summary>
+              <span>Recent upload batches</span>
+              <span style="display: inline-flex; align-items: center; gap: 8px;">
+                <span class="default-note" id="ytBatchHistoryCount">0 batches</span>
+                <span class="chevron" aria-hidden="true"></span>
+              </span>
+            </summary>
+            <div class="cta-row" style="margin: 0 0 6px 0;">
+              <button type="button" class="small danger" id="btnQueueClearHistory">Clear history</button>
+            </div>
+            <div id="ytBatchHistoryList" class="default-note">No batches executed yet.</div>
+          </details>
+
+          <details class="yt-wizard hidden" id="ytLaunchdBox" style="margin-top: 10px; margin-bottom: 0;">
+            <summary>
+              <span>Auto-drain daily at 6:00 AM via macOS launchd (optional)</span>
+              <span class="chevron" aria-hidden="true"></span>
+            </summary>
+            <div class="default-note">Run once in Terminal to automatically upload up to 6 queued Shorts every day:</div>
+            <pre class="mini-code">sed -i '' "s/USERNAME/$(whoami)/g" launchd/com.clippipeline.upload-queue.plist
+cp launchd/com.clippipeline.upload-queue.plist ~/Library/LaunchAgents/
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-queue.plist</pre>
+          </details>
+        </section>
+
+        <!-- YOUTUBE ACCOUNT & SETTINGS DRAWER -->
         <section class="card">
           <details class="drawer" id="youtubeDrawer">
             <summary>
-              <span class="drawer-title">YouTube upload <span class="pill" id="ytStatusPill">Checking...</span></span>
+              <span class="drawer-title">
+                YouTube account &amp; settings
+                <span class="pill" id="ytStatusPill">Checking...</span>
+                <span class="pill hidden" id="ytOverridesCountPill">0 overrides</span>
+              </span>
               <span class="chevron" aria-hidden="true"></span>
             </summary>
 
-            <div class="fields">
-              <div class="toggles">
-                <div class="toggle-row" id="wrap-upload">
-                  <div class="toggle-top">
-                    <label class="toggle-label"><input type="checkbox" id="f-upload" /> Upload <span class="flag-tag">--upload</span></label>
-                    <span class="custom-pill">Custom</span>
+            <div class="yt-conn-box">
+              <div class="yt-conn-top">
+                <div class="yt-channel-row hidden" id="ytChannelRow">
+                  <img class="yt-avatar hidden" id="ytAvatar" alt="Channel avatar" />
+                  <div>
+                    <div style="font-weight: 500; font-size: 13px;" id="ytChannelName"></div>
+                    <div class="default-note" style="font-family: var(--font-mono);" id="ytChannelMeta"></div>
                   </div>
-                  <div class="default-note">Force upload during <code>all</code></div>
                 </div>
-
-                <div class="toggle-row" id="wrap-no-upload">
-                  <div class="toggle-top">
-                    <label class="toggle-label"><input type="checkbox" id="f-no-upload" /> Skip upload <span class="flag-tag">--no-upload</span></label>
-                    <span class="custom-pill">Custom</span>
-                  </div>
-                  <div class="default-note">Skip YouTube upload during <code>all</code></div>
-                </div>
-
-                <div class="toggle-row" id="wrap-upload-dry-run">
-                  <div class="toggle-top">
-                    <label class="toggle-label"><input type="checkbox" id="f-upload-dry-run" /> Dry run <span class="flag-tag">--upload-dry-run</span></label>
-                    <span class="custom-pill">Custom</span>
-                  </div>
-                  <div class="default-note">Preview upload metadata only</div>
+                <div id="ytConnInfo" class="default-note">Loading YouTube status...</div>
+                <div class="cta-row" style="margin: 0;">
+                  <button type="button" class="primary small" id="btnYtConnect">Connect channel (OAuth)</button>
+                  <button type="button" class="small" id="btnYtRefresh">Verify status</button>
+                  <button type="button" class="small danger hidden" id="btnYtDisconnect">Disconnect</button>
                 </div>
               </div>
-
-              <div class="field" id="wrap-privacy">
-                <div class="field-head">
-                  <label class="field-label" for="f-privacy">Privacy <span class="flag-tag">--privacy</span></label>
-                  <span class="custom-pill">Custom</span>
-                </div>
-                <select id="f-privacy">
-                  <option value="">Config default</option>
-                  <option value="private">private</option>
-                  <option value="unlisted">unlisted</option>
-                  <option value="public">public</option>
-                </select>
-                <div class="default-note" id="def-privacy">Default: <code>private</code></div>
-              </div>
-
-              <div class="field" id="wrap-schedule-hours">
-                <div class="field-head">
-                  <label class="field-label" for="f-schedule-hours">Schedule spacing (hrs) <span class="flag-tag">--schedule-hours</span></label>
-                  <span class="custom-pill">Custom</span>
-                </div>
-                <input type="number" id="f-schedule-hours" min="0" step="any" placeholder="Config default (0 = immediate)" />
-                <div class="default-note" id="def-schedule-hours">Default: <code>config</code></div>
-              </div>
+              <div class="default-note hidden" id="ytCredMeta"></div>
+              <div id="ytMsgBanner" class="banner hidden" style="margin: 0;"></div>
+              <div id="ytWarnBanner" class="banner warn hidden" style="margin: 0;"></div>
+              <div id="ytAuthFallback" class="banner info hidden" style="margin: 0;"></div>
             </div>
 
-            <div class="sub-section">
-              <h3 class="sub-heading">Channel OAuth connection</h3>
-
-              <div class="yt-conn-box">
-                <div class="yt-conn-top">
-                  <div class="yt-channel-row hidden" id="ytChannelRow">
-                    <img class="yt-avatar hidden" id="ytAvatar" alt="Channel avatar" />
-                    <div>
-                      <div style="font-weight: 500; font-size: 13px;" id="ytChannelName"></div>
-                      <div class="default-note" style="font-family: var(--font-mono);" id="ytChannelMeta"></div>
-                    </div>
+            <details class="yt-wizard" id="ytSetupDetails" style="margin-top: 10px; margin-bottom: 0;" open>
+              <summary>
+                <span>OAuth setup wizard (Google Cloud Desktop app)</span>
+                <span class="chevron" aria-hidden="true"></span>
+              </summary>
+              <ol class="yt-steps">
+                <li>Open <strong>Google Cloud Console</strong>, create or select a project, and enable <strong>YouTube Data API v3</strong>.</li>
+                <li>Under <strong>OAuth consent screen</strong> (External), add your Google email to <strong>Audience &rarr; Test users</strong> (required while in Testing mode).</li>
+                <li>Under <strong>Clients</strong>, create an OAuth Client ID of type <strong>Desktop app</strong> (recommended &mdash; works on any localhost port without configuring redirect URIs).</li>
+                <li>Load or paste <code>client_secret_*.json</code> below (or enter Client ID &amp; Secret) and click <strong>Save credentials</strong>.</li>
+                <li>Click <strong>Connect channel (OAuth)</strong> above and approve YouTube upload access.</li>
+              </ol>
+              <div class="fields">
+                <div class="field">
+                  <label class="field-label" for="yt-client-id">Google Client ID</label>
+                  <input type="text" id="yt-client-id" class="mono-input" placeholder="...apps.googleusercontent.com" />
+                </div>
+                <div class="field">
+                  <label class="field-label" for="yt-client-secret">Client Secret</label>
+                  <input type="text" id="yt-client-secret" class="mono-input" placeholder="GOCSPX-..." />
+                </div>
+                <div class="field span-2">
+                  <div class="field-head">
+                    <label class="field-label" for="yt-secrets-json">Or load / paste <code>client_secret.json</code></label>
+                    <input type="file" id="f-yt-file" accept=".json,application/json" style="font-size: 11.5px; width: auto;" />
                   </div>
-                  <div id="ytConnInfo" class="default-note">Loading YouTube status...</div>
+                  <textarea id="yt-secrets-json" class="mono-input" style="min-height: 58px;" placeholder='{"installed":{"client_id":"...","client_secret":"..."}}'></textarea>
+                </div>
+                <div class="field span-2">
                   <div class="cta-row" style="margin: 0;">
-                    <button type="button" class="primary small" id="btnYtConnect">Connect channel (OAuth)</button>
-                    <button type="button" class="small" id="btnYtRefresh">Verify status</button>
-                    <button type="button" class="small danger hidden" id="btnYtDisconnect">Disconnect</button>
+                    <button type="button" class="small" id="btnYtSaveCreds">Save credentials</button>
+                    <span class="default-note" id="ytCredsSavedNote">Stored with <code>0600</code> permissions outside git.</span>
                   </div>
                 </div>
-                <div class="default-note hidden" id="ytCredMeta"></div>
-                <div id="ytMsgBanner" class="banner hidden" style="margin: 0;"></div>
-                <div id="ytWarnBanner" class="banner warn hidden" style="margin: 0;"></div>
-                <div id="ytAuthFallback" class="banner info hidden" style="margin: 0;"></div>
+                <div class="field span-2">
+                  <div class="default-note">
+                    GUI OAuth Redirect URI (only needed for <em>Web application</em> clients):
+                    <div style="display:flex; gap:8px; margin-top:4px;">
+                      <input type="text" id="ytRedirectUri" class="mono-input" readonly />
+                      <button type="button" class="small" id="btnYtCopyRedirect">Copy URI</button>
+                    </div>
+                  </div>
+                </div>
               </div>
+              <div class="banner info" style="margin: 10px 0 0 0;">
+                Note: Unverified OAuth apps upload as <strong>private drafts</strong> in YouTube Studio until verified by Google. Default quota is 10,000 units/day (~6 Shorts/day).
+              </div>
+            </details>
 
-              <details class="yt-wizard" id="ytSetupDetails" open>
-                <summary>
-                  <span>OAuth setup wizard (Google Cloud Desktop app)</span>
-                  <span class="chevron" aria-hidden="true"></span>
-                </summary>
-                <ol class="yt-steps">
-                  <li>Open <strong>Google Cloud Console</strong>, create or select a project, and enable <strong>YouTube Data API v3</strong>.</li>
-                  <li>Under <strong>OAuth consent screen</strong> (External), add your Google email to <strong>Audience &rarr; Test users</strong> (required while in Testing mode).</li>
-                  <li>Under <strong>Clients</strong>, create an OAuth Client ID of type <strong>Desktop app</strong> (recommended &mdash; works on any localhost port without configuring redirect URIs).</li>
-                  <li>Load or paste <code>client_secret_*.json</code> below (or enter Client ID &amp; Secret) and click <strong>Save credentials</strong>.</li>
-                  <li>Click <strong>Connect channel (OAuth)</strong> above and approve YouTube upload access.</li>
-                </ol>
-                <div class="fields">
-                  <div class="field">
-                    <label class="field-label" for="yt-client-id">Google Client ID</label>
-                    <input type="text" id="yt-client-id" class="mono-input" placeholder="...apps.googleusercontent.com" />
-                  </div>
-                  <div class="field">
-                    <label class="field-label" for="yt-client-secret">Client Secret</label>
-                    <input type="text" id="yt-client-secret" class="mono-input" placeholder="GOCSPX-..." />
-                  </div>
-                  <div class="field span-2">
-                    <div class="field-head">
-                      <label class="field-label" for="yt-secrets-json">Or load / paste <code>client_secret.json</code></label>
-                      <input type="file" id="f-yt-file" accept=".json,application/json" style="font-size: 11.5px; width: auto;" />
-                    </div>
-                    <textarea id="yt-secrets-json" class="mono-input" style="min-height: 58px;" placeholder='{"installed":{"client_id":"...","client_secret":"..."}}'></textarea>
-                  </div>
-                  <div class="field span-2">
-                    <div class="cta-row" style="margin: 0;">
-                      <button type="button" class="small" id="btnYtSaveCreds">Save credentials</button>
-                      <span class="default-note" id="ytCredsSavedNote">Stored with <code>0600</code> permissions outside git.</span>
-                    </div>
-                  </div>
-                  <div class="field span-2">
-                    <div class="default-note">
-                      GUI OAuth Redirect URI (only needed for <em>Web application</em> clients):
-                      <div style="display:flex; gap:8px; margin-top:4px;">
-                        <input type="text" id="ytRedirectUri" class="mono-input" readonly />
-                        <button type="button" class="small" id="btnYtCopyRedirect">Copy URI</button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-                <div class="banner info" style="margin: 10px 0 0 0;">
-                  Note: Unverified OAuth apps upload as <strong>private drafts</strong> in YouTube Studio until verified by Google. Default quota is 10,000 units/day (~6 Shorts/day).
-                </div>
-              </details>
-            </div>
-
-            <div class="sub-section">
-              <h3 class="sub-heading">Saved config defaults (<code>config.json &rarr; youtube</code>)</h3>
+            <details class="yt-wizard" id="ytConfigDefaultsDetails" style="margin-top: 10px; margin-bottom: 0;">
+              <summary>
+                <span>Upload &amp; queue defaults (<code>config.json</code>)</span>
+                <span class="chevron" aria-hidden="true"></span>
+              </summary>
               <div class="fields">
                 <div class="toggle-row" style="grid-column: span 2;">
                   <div class="toggle-top">
@@ -1898,76 +1925,70 @@
               </div>
               <div class="cta-row" style="margin-top: 10px;">
                 <button type="button" class="small" id="btnYtSaveSettings">Save defaults to config.json</button>
-                <button type="button" class="primary small" id="btnUploadRunNow">Upload selected run now</button>
-                <button type="button" class="small" id="btnUploadDryRun">Dry-run upload preview</button>
                 <span class="default-note" id="ytSettingsSavedNote"></span>
               </div>
-            </div>
+            </details>
 
-            <div class="sub-section" id="ytQueueSection">
-              <div class="card-header" style="margin-bottom: 8px;">
-                <h3 class="sub-heading" style="margin: 0;">Upload queue &amp; batch plan</h3>
-                <span class="pill" id="ytQueueStatePill">Loading...</span>
-              </div>
+            <details class="yt-wizard" id="ytRunOverridesDetails" style="margin-top: 10px; margin-bottom: 0;">
+              <summary>
+                <span>One-off run overrides &amp; direct upload <span class="pill hidden" id="ytOverridesInnerPill">0 active</span></span>
+                <span class="chevron" aria-hidden="true"></span>
+              </summary>
+              <div class="fields">
+                <div class="toggles">
+                  <div class="toggle-row" id="wrap-upload">
+                    <div class="toggle-top">
+                      <label class="toggle-label"><input type="checkbox" id="f-upload" /> Upload <span class="flag-tag">--upload</span></label>
+                      <span class="custom-pill">Custom</span>
+                    </div>
+                    <div class="default-note">Force upload during <code>all</code></div>
+                  </div>
 
-              <div class="quota-wrap">
-                <div class="quota-bar"><div class="quota-fill" id="ytQuotaFill"></div></div>
-                <div class="default-note" id="ytQuotaText">Checking daily Pacific-Time quota...</div>
-                <div class="default-note" id="ytStorageText"></div>
-              </div>
+                  <div class="toggle-row" id="wrap-no-upload">
+                    <div class="toggle-top">
+                      <label class="toggle-label"><input type="checkbox" id="f-no-upload" /> Skip upload <span class="flag-tag">--no-upload</span></label>
+                      <span class="custom-pill">Custom</span>
+                    </div>
+                    <div class="default-note">Skip YouTube upload during <code>all</code></div>
+                  </div>
 
-              <div id="ytQueueInstruction" class="banner info" style="margin-bottom: 10px;">Loading queue plan...</div>
+                  <div class="toggle-row" id="wrap-upload-dry-run">
+                    <div class="toggle-top">
+                      <label class="toggle-label"><input type="checkbox" id="f-upload-dry-run" /> Dry run <span class="flag-tag">--upload-dry-run</span></label>
+                      <span class="custom-pill">Custom</span>
+                    </div>
+                    <div class="default-note">Preview upload metadata only</div>
+                  </div>
+                </div>
 
-              <div class="cta-row" style="margin: 0 0 10px 0;">
-                <button type="button" class="primary small" id="btnQueueDrainNow">Drain next batch now</button>
-                <button type="button" class="small" id="btnQueueDryRun">Dry-run next batch</button>
-                <button type="button" class="small" id="btnQueueTogglePause">Pause queue</button>
-                <button type="button" class="small" id="btnQueueRefresh">Refresh</button>
-                <button type="button" class="small" id="btnQueueClearDone">Clear completed</button>
-                <button type="button" class="small danger" id="btnQueueClearPending">Clear all pending</button>
-              </div>
+                <div class="field" id="wrap-privacy">
+                  <div class="field-head">
+                    <label class="field-label" for="f-privacy">Privacy <span class="flag-tag">--privacy</span></label>
+                    <span class="custom-pill">Custom</span>
+                  </div>
+                  <select id="f-privacy">
+                    <option value="">Config default</option>
+                    <option value="private">private</option>
+                    <option value="unlisted">unlisted</option>
+                    <option value="public">public</option>
+                  </select>
+                  <div class="default-note" id="def-privacy">Default: <code>private</code></div>
+                </div>
 
-              <div style="display: flex; gap: 8px; align-items: center; margin-bottom: 10px; flex-wrap: wrap;">
-                <select id="ytEnqueueRunSelect" style="flex: 1; min-width: 220px;">
-                  <option value="">Select a finished run to enqueue...</option>
-                </select>
-                <button type="button" class="small" id="btnQueueEnqueueRun">Add run to queue</button>
-              </div>
-
-              <div id="ytFailedAlert" class="banner error hidden" style="margin-bottom: 10px;">
-                <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
-                  <span id="ytFailedText"></span>
-                  <button type="button" class="small" id="btnQueueRetryFailed">Retry all failed</button>
+                <div class="field" id="wrap-schedule-hours">
+                  <div class="field-head">
+                    <label class="field-label" for="f-schedule-hours">Schedule spacing (hrs) <span class="flag-tag">--schedule-hours</span></label>
+                    <span class="custom-pill">Custom</span>
+                  </div>
+                  <input type="number" id="f-schedule-hours" min="0" step="any" placeholder="Config default (0 = immediate)" />
+                  <div class="default-note" id="def-schedule-hours">Default: <code>config</code></div>
                 </div>
               </div>
-
-              <div id="ytBatchPlan" class="batch-list"></div>
-
-              <details class="yt-wizard hidden" id="ytLaunchdBox" style="margin-top: 10px; margin-bottom: 0;">
-                <summary>
-                  <span>Auto-drain daily at 6:00 AM via macOS launchd (optional)</span>
-                  <span class="chevron" aria-hidden="true"></span>
-                </summary>
-                <div class="default-note">Run once in Terminal to automatically upload up to 6 queued Shorts every day:</div>
-                <pre class="mini-code">sed -i '' "s/USERNAME/$(whoami)/g" launchd/com.clippipeline.upload-queue.plist
-cp launchd/com.clippipeline.upload-queue.plist ~/Library/LaunchAgents/
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-queue.plist</pre>
-              </details>
-
-              <details class="yt-wizard" id="ytBatchHistoryDetails" style="margin-top: 10px; margin-bottom: 0;">
-                <summary>
-                  <span>Recent upload batches</span>
-                  <span style="display: inline-flex; align-items: center; gap: 8px;">
-                    <span class="default-note" id="ytBatchHistoryCount">0 batches</span>
-                    <span class="chevron" aria-hidden="true"></span>
-                  </span>
-                </summary>
-                <div class="cta-row" style="margin: 0 0 6px 0;">
-                  <button type="button" class="small danger" id="btnQueueClearHistory">Clear history</button>
-                </div>
-                <div id="ytBatchHistoryList" class="default-note">No batches executed yet.</div>
-              </details>
-            </div>
+              <div class="cta-row" style="margin-top: 10px;">
+                <button type="button" class="primary small" id="btnUploadRunNow">Upload selected run now</button>
+                <button type="button" class="small" id="btnUploadDryRun">Dry-run upload preview</button>
+              </div>
+            </details>
           </details>
         </section>
 
@@ -2699,6 +2720,25 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
         setCustomState("wrap-privacy", els.privacy.value !== "");
         setCustomState("wrap-schedule-hours", els.scheduleHours.value.trim() !== "");
 
+        const ytOverrideActive = [
+          els.upload.checked,
+          els.noUpload.checked,
+          els.uploadDryRun.checked,
+          els.privacy.value !== "",
+          els.scheduleHours.value.trim() !== "",
+        ].filter(Boolean).length;
+        const ytOvPill = $("ytOverridesCountPill");
+        const ytOvInner = $("ytOverridesInnerPill");
+        if (ytOverrideActive > 0) {
+          ytOvPill.textContent = `${ytOverrideActive} override${ytOverrideActive === 1 ? "" : "s"}`;
+          ytOvPill.className = "pill accent";
+          ytOvInner.textContent = `${ytOverrideActive} active`;
+          ytOvInner.className = "pill accent";
+        } else {
+          ytOvPill.className = "pill hidden";
+          ytOvInner.className = "pill hidden";
+        }
+
         const p = getRoutePayload();
         const { displayCmd, warnings, error } = buildClientPreview(p);
         $("cmdPreview").textContent = displayCmd;
@@ -3037,6 +3077,16 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
 
       function showYtMessage(text, isError) {
         const b = $("ytMsgBanner");
+        if (!text) {
+          b.classList.add("hidden");
+          return;
+        }
+        b.textContent = text;
+        b.className = `banner ${isError ? "error" : "info"}`;
+      }
+
+      function showQueueMessage(text, isError) {
+        const b = $("ytQueueMsgBanner");
         if (!text) {
           b.classList.add("hidden");
           return;
@@ -3583,18 +3633,20 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
           });
           const data = await res.json();
           if (!res.ok || !data.ok) {
-            showYtMessage(data.error || "Queue action failed", true);
+            showQueueMessage(data.error || "Queue action failed", true);
             return;
           }
           renderYouTubeQueue(data);
           if (data.cleanup && (data.cleanup.files_deleted > 0 || data.cleanup.bytes_freed > 0)) {
-            showYtMessage(
+            showQueueMessage(
               `Queue updated — deleted ${data.cleanup.files_deleted || 0} file(s) and freed ${formatBytes(data.cleanup.bytes_freed)}.`,
               false
             );
+          } else {
+            showQueueMessage("", false);
           }
         } catch (e) {
-          showYtMessage(String(e), true);
+          showQueueMessage(String(e), true);
         }
       }
 
@@ -3784,8 +3836,6 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
             `Upload or delete the remaining batches first, or click OK to generate more clips anyway.`
           );
           if (!ok) {
-            const d = $("youtubeDrawer");
-            d.open = true;
             $("ytQueueSection").scrollIntoView({ behavior: "smooth", block: "start" });
             return;
           }
@@ -3974,8 +4024,6 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
       });
 
       $("ytQueueHeaderPill").addEventListener("click", () => {
-        const d = $("youtubeDrawer");
-        d.open = true;
         $("ytQueueSection").scrollIntoView({ behavior: "smooth", block: "start" });
       });
 
@@ -4204,8 +4252,6 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
       });
 
       $("btnJumpToQueueFromWarn").addEventListener("click", () => {
-        const d = $("youtubeDrawer");
-        d.open = true;
         $("ytQueueSection").scrollIntoView({ behavior: "smooth", block: "start" });
       });
 
@@ -4216,10 +4262,10 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
       $("btnQueueEnqueueRun").addEventListener("click", async () => {
         const runId = $("ytEnqueueRunSelect").value;
         if (!runId) {
-          showYtMessage("Select a finished run to enqueue.", true);
+          showQueueMessage("Select a finished run to enqueue.", true);
           return;
         }
-        showYtMessage("", false);
+        showQueueMessage("", false);
         try {
           const res = await fetch("/api/youtube/queue/enqueue", {
             method: "POST",
@@ -4228,14 +4274,14 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
           });
           const data = await res.json();
           if (!res.ok || !data.ok) {
-            showYtMessage(data.error || "Failed to enqueue run", true);
+            showQueueMessage(data.error || "Failed to enqueue run", true);
             return;
           }
           renderYouTubeQueue(data);
           const eq = data.enqueued || {};
-          showYtMessage(`Enqueued ${runId}: +${eq.added || 0} added, ${eq.updated || 0} updated.`, false);
+          showQueueMessage(`Enqueued ${runId}: +${eq.added || 0} added, ${eq.updated || 0} updated.`, false);
         } catch (e) {
-          showYtMessage(String(e), true);
+          showQueueMessage(String(e), true);
         }
       });
 

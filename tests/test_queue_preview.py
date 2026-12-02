@@ -245,6 +245,11 @@ class QueueVideoEndpointTest(unittest.TestCase):
         html = body.decode("utf-8")
         self.assertIn("clipPreviewModal", html)
         self.assertIn("/api/youtube/queue/video", html)
+        self.assertIn('<section class="card" id="ytQueueSection">', html)
+        self.assertIn('id="ytConfigDefaultsDetails"', html)
+        self.assertIn('id="ytRunOverridesDetails"', html)
+        self.assertIn('id="ytQueueMsgBanner"', html)
+        self.assertLess(html.index('id="ytQueueSection"'), html.index('id="youtubeDrawer"'))
 
 
 if __name__ == "__main__":
