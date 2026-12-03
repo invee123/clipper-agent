@@ -100,13 +100,20 @@ class ThumbnailCoreTest(unittest.TestCase):
         self.assertEqual(len(ts_mp4), 6)
         self.assertTrue(all(t >= 3.29 for t in ts_mp4), f"MP4 timestamps should avoid hook_seconds: {ts_mp4}")
 
-    def test_score_candidate_frames_prefers_sharp_over_blurry_and_penalizes_black(self):
+    def test_score_candidate_frames_prefers_sharp_over_blurry_and_penalizes_black_and_menus(self):
         p_black = os.path.join(self.root, "black.jpg")
+        p_menu = os.path.join(self.root, "menu.jpg")
         p_blur = os.path.join(self.root, "blur.jpg")
         p_sharp = os.path.join(self.root, "sharp.jpg")
 
         black = np.zeros((TH.OUT_H, TH.OUT_W, 3), dtype=np.uint8)
+        cv2.putText(black, "Success!", (300, 900), cv2.FONT_HERSHEY_SIMPLEX, 3.0, (255, 255, 255), 5)
         cv2.imwrite(p_black, black)
+
+        # Flat beige low-saturation UI menu (like Skill Tree)
+        menu = np.full((TH.OUT_H, TH.OUT_W, 3), (185, 200, 210), dtype=np.uint8)
+        cv2.putText(menu, "Skill Tree", (320, 400), cv2.FONT_HERSHEY_SIMPLEX, 2.5, (30, 30, 30), 4)
+        cv2.imwrite(p_menu, menu)
 
         # Textured colorful frame with genuine luminance variation
         sharp = np.zeros((TH.OUT_H, TH.OUT_W, 3), dtype=np.uint8)
@@ -122,25 +129,50 @@ class ThumbnailCoreTest(unittest.TestCase):
 
         cands = [
             {"idx": 0, "t": 1.0, "path": p_black},
-            {"idx": 1, "t": 3.0, "path": p_blur},
-            {"idx": 2, "t": 5.0, "path": p_sharp},
+            {"idx": 1, "t": 2.0, "path": p_menu},
+            {"idx": 2, "t": 3.0, "path": p_blur},
+            {"idx": 3, "t": 5.0, "path": p_sharp},
         ]
         TH.score_candidate_frames(cands, yunet=None, audio_peak_t=5.0)
         self.assertTrue(cands[0]["is_bad"])
-        self.assertFalse(cands[2]["is_bad"])
-        self.assertGreater(cands[2]["heuristic_score"], cands[1]["heuristic_score"])
-        self.assertGreater(cands[1]["heuristic_score"], cands[0]["heuristic_score"])
+        self.assertTrue(cands[1]["is_bad"])
+        self.assertFalse(cands[3]["is_bad"])
+        self.assertGreater(cands[3]["heuristic_score"], cands[2]["heuristic_score"])
+        self.assertGreater(cands[2]["heuristic_score"], cands[0]["heuristic_score"])
 
-    def test_derive_thumbnail_headline_and_profanity_mask(self):
+    def test_derive_thumbnail_headline_dangling_tail_and_profanity_mask(self):
         h1 = TH.derive_thumbnail_headline("WhistlinDiesel Found $3M in the Trunk", "HE FOUND WHAT", max_words=4)
         words1 = h1.split()
         self.assertTrue(2 <= len(words1) <= 4)
         self.assertEqual(h1, h1.upper())
-        self.assertLessEqual(len(h1), 26)
+        self.assertLessEqual(len(h1), 24)
 
         h2 = TH.derive_thumbnail_headline("This shit broke right away", "NO WAY", max_words=4)
         self.assertNotIn("SHIT", h2)
         self.assertIn("SH*T", h2)
+
+        self.assertEqual(TH._sanitize_headline("FIVE NO'S IN A", max_words=4), "FIVE NO'S")
+        self.assertEqual(TH._sanitize_headline("CACTUS IN HIS ASS", max_words=4), "CACTUS IN HIS A**")
+
+    def test_compose_vertical_frame_modes(self):
+        raw = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        raw[:, :] = (40, 130, 50)
+        cv2.rectangle(raw, (800, 300), (1400, 900), (60, 180, 240), -1)
+        # Simulated webcam overlay top-left
+        cv2.rectangle(raw, (20, 180), (420, 520), (180, 140, 120), -1)
+        faces = [[140, 230, 160, 180, 0.92]]
+        layout = {"layout": "split", "cam": [20, 180, 400, 340]}
+
+        pip_img = TH.compose_vertical_frame(raw, faces=faces, composition="pip_card", focal_x=58, layout=layout)
+        self.assertEqual(pip_img.shape, (TH.OUT_H, TH.OUT_W, 3))
+        # Rounded card with white border sits in top-right (near x=600..1020, y=92..528)
+        self.assertGreater(float(np.max(pip_img[92:110, 650:950])), 230.0)
+
+        hero_img = TH.compose_vertical_frame(raw, faces=[[700, 200, 420, 460, 0.95]], composition="hero_face")
+        self.assertEqual(hero_img.shape, (TH.OUT_H, TH.OUT_W, 3))
+
+        scene_img = TH.compose_vertical_frame(raw, faces=[], composition="full_scene", focal_x=60)
+        self.assertEqual(scene_img.shape, (TH.OUT_H, TH.OUT_W, 3))
 
     def test_pick_safe_text_position_avoids_faces(self):
         # Face sitting squarely inside the top band (y=220..460)
@@ -180,7 +212,7 @@ class ThumbnailCoreTest(unittest.TestCase):
             out_edited,
             mode="edited",
             headline="FOUND $3M TRUNK",
-            text_position="top",
+            text_position="bottom",
             accent_color="yellow",
             color_pop=True,
             vignette=True,
@@ -208,9 +240,108 @@ class ThumbnailCoreTest(unittest.TestCase):
         self.assertLess(os.path.getsize(out_clean), 1_800_000)
         cl_im = cv2.imread(out_clean)
         self.assertEqual(cl_im.shape[:2], (TH.OUT_H, TH.OUT_W))
-        # Edited top safe-zone should differ significantly from best_frame due to text + vignette
-        diff_top = float(np.mean(np.abs(ed_im[220:460].astype(np.float32) - cl_im[220:460].astype(np.float32))))
-        self.assertGreater(diff_top, 10.0)
+        # Edited bottom safe-zone should differ significantly from best_frame due to massive text + edge gradient
+        diff_bot = float(np.mean(np.abs(ed_im[1320:1660].astype(np.float32) - cl_im[1320:1660].astype(np.float32))))
+        self.assertGreater(diff_bot, 15.0)
+
+    def test_large_halfscreen_webcam_promotes_to_hero_face_and_blocks_grass_bleed(self):
+        H, W = 1080, 1920
+        raw = np.zeros((H, W, 3), dtype=np.uint8)
+        raw[:, :] = (35, 195, 45)  # Bright green grass gameplay outside zoomed webcam
+        raw[380:H, 960:W] = (40, 38, 48)  # Zoomed half-screen bottom-right dark studio webcam
+        cv2.ellipse(raw, (1385, 615), (105, 130), 0, 0, 360, (145, 175, 225), -1)
+        face = [1280.0, 485.0, 210.0, 250.0, 0.95]
+        stale_layout = {"layout": "split", "cam": [639, 382, 831, 697]}
+
+        bounds = TH._detect_overlay_bounds(raw, face)
+        self.assertIsNotNone(bounds)
+        ox, oy, ow, oh = bounds
+        self.assertGreaterEqual(ox, 958)
+        self.assertLessEqual(ox, 968)
+        self.assertGreaterEqual(oy, 378)
+        self.assertLessEqual(oy, 388)
+
+        card = TH._tight_face_crop(raw, face, hint_cam=stale_layout["cam"])
+        green_excess = card[:, :, 1].astype(np.int32) - np.maximum(card[:, :, 0], card[:, :, 2]).astype(np.int32)
+        self.assertLess(float(np.max(green_excess)), 20.0)
+
+        vert = TH.compose_vertical_frame(raw, faces=[face], composition="pip_card", focal_x=50, layout=stale_layout)
+        self.assertEqual(vert.shape[:2], (TH.OUT_H, TH.OUT_W))
+        vert_green = vert[:, :, 1].astype(np.int32) - np.maximum(vert[:, :, 0], vert[:, :, 2]).astype(np.int32)
+        self.assertLess(float(np.max(vert_green)), 20.0)
+
+    def test_stale_layout_cam_does_not_slice_forehead_and_corner_pip_clamps_bg(self):
+        H, W = 1080, 1920
+        raw = np.zeros((H, W, 3), dtype=np.uint8)
+        raw[:, :] = (35, 195, 45)
+        raw[380:H, 960:W] = (40, 38, 48)
+        # Distinct bright forehead/hair marker above YuNet fy=485
+        raw[405:470, 1310:1460] = (75, 85, 215)
+        cv2.ellipse(raw, (1385, 615), (100, 125), 0, 0, 360, (145, 175, 225), -1)
+        face = [1285.0, 485.0, 200.0, 240.0, 0.94]
+        stale_cam_low = [1155, 757, 765, 322]
+
+        card = TH._tight_face_crop(raw, face, hint_cam=stale_cam_low)
+        # Hair/forehead pixels (high R channel vs B channel) must be present inside the crop
+        hair_mask = (card[:, :, 2] > 190) & (card[:, :, 0] < 100)
+        self.assertGreater(int(np.sum(hair_mask)), 400)
+
+        # Small corner cam in bottom-right; focal_x=82 near cam must still clamp bg left of cam
+        raw_small = np.zeros((H, W, 3), dtype=np.uint8)
+        raw_small[:, :] = (210, 150, 35)  # Blue/cyan gameplay background
+        raw_small[762:H, 1485:W] = (20, 20, 230)  # Distinct bright-red webcam box
+        small_face = [1640.0, 845.0, 110.0, 130.0, 0.92]
+        vert = TH.compose_vertical_frame(raw_small, faces=[small_face], composition="pip_card", focal_x=82)
+        # Bottom strip of composed frame (away from top-right card) must be pure gameplay, no red webcam bleed
+        bottom_band = vert[1200:1850, :]
+        red_bleed = (bottom_band[:, :, 2] > 180) & (bottom_band[:, :, 0] < 60)
+        self.assertEqual(int(np.sum(red_bleed)), 0)
+
+    def test_corner_cam_low_contrast_and_bright_gameplay_line_never_expands_full_width(self):
+        H, W = 1080, 1920
+        raw = np.zeros((H, W, 3), dtype=np.uint8)
+        raw[0:540, :] = (220, 170, 80)
+        raw[540:765, :] = (130, 125, 225)  # Strong horizontal pink seam above webcam
+        raw[765:H, :1485] = (30, 62, 24)  # Dark shadow grass bordering dark studio
+        raw[765:H, 1485:W] = (44, 46, 54)  # Subtle step against dark grass
+        cv2.ellipse(raw, (1690, 900), (45, 55), 0, 0, 360, (145, 175, 225), -1)
+        face = [1645.0, 845.0, 90.0, 110.0, 0.92]
+
+        bounds = TH._detect_overlay_bounds(raw, face)
+        self.assertIsNotNone(bounds)
+        ox, oy, ow, _oh = bounds
+        # Must anchor on actual top seam y=765 rather than jumping to y=540
+        self.assertGreaterEqual(oy, 760)
+        self.assertLessEqual(oy, 775)
+        self.assertLess(ow, int(0.40 * W))
+
+        # Identical dark edge on left (no vertical seam) must return None instead of ow == W
+        raw_same_left = raw.copy()
+        raw_same_left[765:H, 1485:W] = (30, 62, 24)
+        cv2.ellipse(raw_same_left, (1690, 900), (45, 55), 0, 0, 360, (145, 175, 225), -1)
+        self.assertIsNone(TH._detect_overlay_bounds(raw_same_left, face))
+        vert = TH.compose_vertical_frame(raw_same_left, faces=[face], composition="pip_card", focal_x=30)
+        self.assertEqual(vert.shape[:2], (TH.OUT_H, TH.OUT_W))
+        # Must remain pip_card over pink+blue gameplay rather than enlarging cam
+        self.assertGreater(float(np.mean(vert[200:500, :400, 0])), 170.0)
+
+    def test_medium_large_right_cam_with_rich_left_gameplay_keeps_pip_card(self):
+        H, W = 1080, 1920
+        raw = np.zeros((H, W, 3), dtype=np.uint8)
+        raw[:, :1150] = (45, 155, 50)
+        # Bright white truck shape + dark details on left 1150px
+        raw[360:860, 220:860] = (245, 245, 245)
+        raw[520:720, 420:620] = (40, 190, 40)
+        raw[780:900, 280:800] = (30, 30, 30)
+        raw[300:H, 1150:W] = (40, 38, 46)
+        cv2.ellipse(raw, (1520, 600), (90, 110), 0, 0, 360, (145, 175, 225), -1)
+        face = [1430.0, 490.0, 180.0, 220.0, 0.94]
+
+        vert = TH.compose_vertical_frame(raw, faces=[face], composition="pip_card", focal_x=25)
+        self.assertEqual(vert.shape[:2], (TH.OUT_H, TH.OUT_W))
+        # Must preserve bright white truck in lower/mid vertical frame AND render pip card (white border top-right)
+        white_truck_pixels = np.sum((vert[900:1500, :600, 0] > 220) & (vert[900:1500, :600, 2] > 220))
+        self.assertGreater(int(white_truck_pixels), 50000)
 
 
 class YouTubeThumbnailUploadTest(unittest.TestCase):
@@ -458,6 +589,7 @@ class GuiThumbnailEndpointsTest(unittest.TestCase):
             "config": self.cfg_path,
             "id": "run1:01",
             "mode": "best_frame",
+            "composition": "full_scene",
             "candidate_idx": 0,
             "use_vision": False,
         })
@@ -465,10 +597,11 @@ class GuiThumbnailEndpointsTest(unittest.TestCase):
         gj = json.loads(body_gen.decode("utf-8"))
         self.assertTrue(gj["ok"])
         self.assertEqual(gj["thumbnail"]["mode"], "best_frame")
+        self.assertEqual(gj["thumbnail"]["composition"], "full_scene")
 
         with open(os.path.join(BIN, "gui.html"), "r", encoding="utf-8") as f:
             html_src = f.read()
-        for token in ("btnQueueGenThumbs", "clipThumbEditor", "clipPreviewThumbImg", "btnStageTabThumb", "btnClipThumbApply"):
+        for token in ("btnQueueGenThumbs", "clipThumbEditor", "clipThumbComp", "clipPreviewThumbImg", "btnStageTabThumb", "btnClipThumbApply"):
             self.assertIn(token, html_src)
 
 

@@ -1180,6 +1180,7 @@ class GUIHandler(BaseHTTPRequestHandler):
         st["config_error"] = config_error
         st["redirect_uri"] = self._redirect_uri()
         st["thumbnail"] = TH.resolve_thumbnail_cfg(cfg)
+        st["categories"] = YT.YOUTUBE_CATEGORIES
         return st
 
     def _youtube_queue_payload(self, config_param=None):
@@ -1644,9 +1645,9 @@ class GUIHandler(BaseHTTPRequestHandler):
                         raise ValueError(f"privacy_status must be one of: {', '.join(PRIVACY_MODES)}")
                     yt_section["privacy_status"] = priv
                 if "category_id" in incoming:
-                    cat = str(incoming["category_id"] or "").strip()
-                    if not cat.isdigit():
-                        raise ValueError("category_id must be a numeric YouTube category ID")
+                    cat = str(incoming["category_id"] or "").strip().lower()
+                    if cat != "auto" and not cat.isdigit():
+                        raise ValueError("category_id must be 'auto' or a numeric YouTube category ID")
                     yt_section["category_id"] = cat
                 if "made_for_kids" in incoming:
                     yt_section["made_for_kids"] = bool(incoming["made_for_kids"])
@@ -1803,6 +1804,14 @@ class GUIHandler(BaseHTTPRequestHandler):
                     if m not in ("edited", "best_frame"):
                         raise ValueError("mode must be 'edited' or 'best_frame'")
                     overrides["mode"] = m
+                if payload.get("composition") is not None:
+                    comp = str(payload["composition"]).strip().lower()
+                    if comp not in TH.COMPOSITIONS:
+                        raise ValueError(f"composition must be one of: {', '.join(TH.COMPOSITIONS)}")
+                    overrides["composition"] = comp
+                if payload.get("focal_x") is not None and str(payload["focal_x"]).strip() != "":
+                    fx = int(payload["focal_x"])
+                    overrides["focal_x"] = max(10, min(90, fx))
                 if payload.get("candidate_idx") is not None and str(payload["candidate_idx"]).strip() != "":
                     overrides["candidate_idx"] = int(payload["candidate_idx"])
                 if payload.get("headline") is not None:

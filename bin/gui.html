@@ -2021,7 +2021,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
               <div class="fields">
                 <div class="toggle-row" style="grid-column: span 2;">
                   <div class="toggle-top">
-                    <label class="toggle-label"><input type="checkbox" id="f-yt-cfg-enabled" /> Auto-upload after <code>all</code> runs</label>
+                    <label class="toggle-label"><input type="checkbox" id="f-yt-cfg-enabled" checked /> Auto-upload after <code>all</code> runs</label>
                   </div>
                   <div class="default-note">Automatically run <code>upload</code> at the end of <code>bin/run.sh all</code></div>
                 </div>
@@ -2055,12 +2055,22 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
                 <div class="field">
                   <label class="field-label" for="f-yt-cfg-category">Category</label>
                   <select id="f-yt-cfg-category">
-                    <option value="20">20 — Gaming</option>
-                    <option value="24">24 — Entertainment</option>
-                    <option value="23">23 — Comedy</option>
-                    <option value="22">22 — People &amp; Blogs</option>
+                    <option value="auto">auto — Auto (AI per video)</option>
+                    <option value="1">1 — Film &amp; Animation</option>
+                    <option value="2">2 — Autos &amp; Vehicles</option>
                     <option value="10">10 — Music</option>
-                    <option value="28">28 — Science &amp; Tech</option>
+                    <option value="15">15 — Pets &amp; Animals</option>
+                    <option value="17">17 — Sports</option>
+                    <option value="19">19 — Travel &amp; Events</option>
+                    <option value="20">20 — Gaming</option>
+                    <option value="22">22 — People &amp; Blogs</option>
+                    <option value="23">23 — Comedy</option>
+                    <option value="24">24 — Entertainment</option>
+                    <option value="25">25 — News &amp; Politics</option>
+                    <option value="26">26 — Howto &amp; Style</option>
+                    <option value="27">27 — Education</option>
+                    <option value="28">28 — Science &amp; Technology</option>
+                    <option value="29">29 — Nonprofits &amp; Activism</option>
                   </select>
                 </div>
                 <div class="field" style="justify-content: flex-end; gap: 6px;">
@@ -2530,30 +2540,39 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
               <label>
                 Mode
                 <select id="clipThumbMode">
-                  <option value="edited">edited (pop + vignette + text)</option>
+                  <option value="edited">edited (pop + gradient + text)</option>
                   <option value="best_frame">best_frame (clean frame only)</option>
                 </select>
               </label>
               <label>
-                Headline (2–4 words)
+                Style / Composition
+                <select id="clipThumbComp">
+                  <option value="auto">auto (AI / smart)</option>
+                  <option value="pip_card">pip_card (gameplay + face card)</option>
+                  <option value="hero_face">hero_face (close-up face)</option>
+                  <option value="full_scene">full_scene (full-screen action)</option>
+                </select>
+              </label>
+              <label>
+                Headline (2–3 words)
                 <input type="text" id="clipThumbHeadline" maxlength="28" placeholder="SHORT HEADLINE" />
               </label>
               <label>
                 Text position
                 <select id="clipThumbPos">
                   <option value="auto">auto (avoid faces)</option>
+                  <option value="bottom">bottom</option>
                   <option value="top">top</option>
                   <option value="middle">middle</option>
-                  <option value="bottom">bottom</option>
                 </select>
               </label>
               <label>
                 Accent color
                 <select id="clipThumbColor">
                   <option value="yellow">yellow</option>
-                  <option value="white">white</option>
                   <option value="red">red</option>
                   <option value="cyan">cyan</option>
+                  <option value="white">white</option>
                 </select>
               </label>
             </div>
@@ -3282,7 +3301,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
           ["Min VOD length", `${d.min_vod_minutes} min (${d.min_vod_s}s)`],
           ["Max VOD age", d.max_vod_age_days != null ? `${d.max_vod_age_days} days` : "none"],
           ["LLM model", `${d.llm_model || "—"} @ ${d.llm_base_url || "—"}`],
-          ["YouTube upload", `${ytCfg.enabled ? "enabled" : "disabled"} (${ytCfg.privacy_status || "private"})`],
+          ["YouTube upload", `${ytCfg.enabled ? "enabled" : "disabled"} (${ytCfg.privacy_status || "private"}, category: ${!ytCfg.category_id || ytCfg.category_id === "auto" ? "auto (AI)" : ytCfg.category_id})`],
           ["Shorts thumbnails", `${thCfg.enabled === false ? "disabled" : (thCfg.mode || "edited")} · upload: ${thCfg.upload_to_youtube !== false ? "on" : "off"} · vision: ${thCfg.use_vision !== false ? "on" : "off"}`],
           ["YouTube storage", `${ytCfg.managed_storage !== false ? "app-managed (internal)" : "Finder output_root"} · auto-cleanup: ${ytCfg.auto_cleanup_after_upload !== false ? "on" : "off"}`],
         ];
@@ -3435,8 +3454,9 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
           if ([...$("f-yt-cfg-queue-order").options].some((o) => o.value === String(s.queue_order))) {
             $("f-yt-cfg-queue-order").value = String(s.queue_order);
           }
-          if ([...$("f-yt-cfg-category").options].some((o) => o.value === String(s.category_id))) {
-            $("f-yt-cfg-category").value = String(s.category_id);
+          const catVal = String(s.category_id || "auto");
+          if ([...$("f-yt-cfg-category").options].some((o) => o.value === catVal)) {
+            $("f-yt-cfg-category").value = catVal;
           }
           $("f-yt-cfg-auto-enqueue").checked = s.auto_enqueue !== false;
           $("f-yt-cfg-auto-drain").checked = s.auto_drain_on_all !== false;
@@ -3609,6 +3629,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
               const prio = it.priority > 0 ? ` · prio ${it.priority}` : "";
               const sz = it.file_size != null ? ` · ${formatBytes(it.file_size)}` : "";
               const thBadge = it.thumb_exists ? ` · thumb (${it.thumb_mode || "edited"})` : " · no thumb";
+              const catBadge = (it.category_name || it.category_id) ? ` · cat: ${it.category_name || it.category_id}` : "";
               const thumbBtn = it.thumb_exists
                 ? `<button type="button" class="queue-thumb-btn" data-qthumb="${escapeHtml(it.id)}" title="Edit thumbnail"><img class="queue-thumb-img" src="${escapeHtml(buildClipThumbUrl(it.id, it.thumb_updated_at))}" alt="" /></button>`
                 : `<button type="button" class="queue-thumb-btn" data-qthumb="${escapeHtml(it.id)}" ${it.file_exists ? "" : "disabled"} title="Generate thumbnail"><span class="queue-thumb-empty">No<br/>Thumb</span></button>`;
@@ -3623,7 +3644,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
                   ${thumbBtn}
                   <div class="queue-item-main" style="flex: 1;">
                     ${titleEl}
-                    <div class="queue-item-meta">${escapeHtml(it.id)} · ${escapeHtml(it.creator || "custom")}${escapeHtml(sz)}${escapeHtml(thBadge)}${escapeHtml(prio)}</div>
+                    <div class="queue-item-meta">${escapeHtml(it.id)} · ${escapeHtml(it.creator || "custom")}${escapeHtml(sz)}${escapeHtml(thBadge)}${escapeHtml(catBadge)}${escapeHtml(prio)}</div>
                     ${errEl}
                   </div>
                   <div class="queue-item-actions">
@@ -3954,6 +3975,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
           $("clipPreviewThumbImg").removeAttribute("src");
         }
         $("clipThumbMode").value = (thMeta.mode === "best_frame") ? "best_frame" : "edited";
+        $("clipThumbComp").value = thMeta.composition || "auto";
         $("clipThumbHeadline").value = thMeta.headline || planIt.thumb_headline || "";
         $("clipThumbPos").value = thMeta.text_position || "auto";
         $("clipThumbColor").value = thMeta.accent_color || "yellow";
@@ -4768,6 +4790,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
           };
           if (!useAiAuto) {
             if (activeThumbCandIdx != null) payload.candidate_idx = activeThumbCandIdx;
+            payload.composition = $("clipThumbComp").value;
             payload.headline = $("clipThumbHeadline").value.trim();
             payload.text_position = $("clipThumbPos").value;
             payload.accent_color = $("clipThumbColor").value;
@@ -4786,6 +4809,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
           if (activePreviewId === itemId) {
             const th = data.thumbnail || {};
             if (th.selected_idx != null) activeThumbCandIdx = Number(th.selected_idx);
+            if (th.composition) $("clipThumbComp").value = th.composition;
             if (th.headline !== undefined) $("clipThumbHeadline").value = th.headline || "";
             if (th.text_position) $("clipThumbPos").value = th.text_position;
             if (th.accent_color) $("clipThumbColor").value = th.accent_color;

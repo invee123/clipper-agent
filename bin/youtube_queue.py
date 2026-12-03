@@ -11,6 +11,7 @@ import json
 import os
 import secrets
 import shutil
+import tempfile
 from zoneinfo import ZoneInfo
 
 import thumbnails as TH
@@ -263,6 +264,10 @@ def _compact_plan_item(item):
         "thumb_mode": thumb_meta.get("mode"),
         "thumb_headline": thumb_meta.get("headline"),
         "thumb_updated_at": thumb_meta.get("updated_at"),
+        "category_id": item.get("category_id"),
+        "category_name": item.get("category_name"),
+        "category_source": item.get("category_source"),
+        "category_reason": item.get("category_reason"),
         "priority": int(item.get("priority") or 0),
         "status": item.get("status") or "pending",
         "attempts": int(item.get("attempts") or 0),
@@ -417,6 +422,11 @@ def enqueue_run_clips(work_root, run_data, yt_cfg, only=None, force=False):
     run_id = run_data.get("run_id") or "unknown"
     creator = run_data.get("creator") or ""
     vod = run_data.get("vod") if isinstance(run_data.get("vod"), dict) else {}
+    vod_channel = vod.get("channel") or ""
+    topic_name = (
+        (run_data.get("inferred_topic") or {}).get("name")
+        or ((run_data.get("overrides") or {}).get("topic") or "")
+    )
     picks = run_data.get("picks") if isinstance(run_data.get("picks"), list) else []
 
     by_id = {it["id"]: it for it in q["items"]}
@@ -488,24 +498,40 @@ def enqueue_run_clips(work_root, run_data, yt_cfg, only=None, force=False):
             "vod_id": vod.get("id") or "",
             "vod_url": vod.get("url") or "",
             "vod_title": vod.get("title") or "",
+            "vod_channel": vod_channel,
+            "topic": topic_name,
             "title": p.get("title") or f"Clip {clip_n}",
             "title_note": p.get("title_note"),
+            "hook": p.get("hook") or "",
             "desc": p.get("desc") or "",
+            "story": p.get("story") or "",
+            "why": p.get("why") or "",
             "tags": list(p.get("tags") or []),
             "file_path": primary_path,
             "fallback_path": fallback_path,
         }
+        pick_cat = str(p.get("category_id") or "").strip()
+        if pick_cat.isdigit() and YT.is_valid_category_id(pick_cat):
+            meta_fields["category_id"] = pick_cat
+            meta_fields["category_name"] = YT.category_name(pick_cat)
+            meta_fields["category_source"] = p.get("category_source") or "pick"
+            if p.get("category_reason"):
+                meta_fields["category_reason"] = p.get("category_reason")
         if thumb_primary:
             meta_fields["thumb_path"] = thumb_primary
             meta_fields["thumb_fallback_path"] = thumb_fallback
         if pick_thumb_meta:
             meta_fields["thumbnail"] = {
                 k: v for k, v in pick_thumb_meta.items()
-                if k in ("mode", "source", "selected_idx", "t", "headline", "text_position", "accent_color", "reason", "file_size", "updated_at")
+                if k in ("mode", "composition", "focal_x", "source", "selected_idx", "t", "headline", "text_position", "accent_color", "reason", "file_size", "updated_at")
             }
 
         if existing:
             existing.update(meta_fields)
+            if force:
+                for ck in ("category_id", "category_name", "category_source", "category_reason"):
+                    if ck not in meta_fields:
+                        existing.pop(ck, None)
             if force or existing.get("status") in ("failed", "skipped"):
                 existing["status"] = "pending"
                 existing["attempts"] = 0
@@ -951,6 +977,181 @@ def mutate_queue(
     return q
 
 
+def _enrich_item_for_category(work_root, item):
+    """Return a shallow copy of item enriched with run.json metadata when available."""
+    enriched = dict(item) if isinstance(item, dict) else {}
+    run_id = enriched.get("run_id")
+    if not work_root or not run_id:
+        return enriched
+    need_run = any(not enriched.get(k) for k in ("vod_channel", "topic", "hook", "story", "why"))
+    if not need_run:
+        return enriched
+    run_path = os.path.join(work_root, "work", str(run_id), "run.json")
+    if not os.path.isfile(run_path):
+        return enriched
+    try:
+        with open(run_path, "r", encoding="utf-8") as f:
+            rj = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return enriched
+    if not isinstance(rj, dict):
+        return enriched
+
+    vod = rj.get("vod") if isinstance(rj.get("vod"), dict) else {}
+    if not enriched.get("vod_channel") and vod.get("channel"):
+        enriched["vod_channel"] = vod["channel"]
+    if not enriched.get("vod_title") and vod.get("title"):
+        enriched["vod_title"] = vod["title"]
+    if not enriched.get("topic"):
+        topic_name = (
+            (rj.get("inferred_topic") or {}).get("name")
+            or ((rj.get("overrides") or {}).get("topic") or "")
+        )
+        if topic_name:
+            enriched["topic"] = topic_name
+
+    target_n = str(enriched.get("clip_n") or "").zfill(2)
+    for p in (rj.get("picks") or []):
+        if isinstance(p, dict) and str(p.get("n") or "").zfill(2) == target_n:
+            for k in ("hook", "story", "why", "desc"):
+                if not enriched.get(k) and p.get(k):
+                    enriched[k] = p[k]
+            break
+    return enriched
+
+
+def _extract_category_frame(mp4_path, thumb_path=None):
+    """Best-effort extract a ~360px JPEG frame for vision category classification."""
+    try:
+        import cv2
+    except ImportError:
+        return None, False
+
+    img = None
+    try:
+        if thumb_path and os.path.isfile(thumb_path):
+            img = cv2.imread(thumb_path)
+        if img is None and mp4_path and os.path.isfile(mp4_path):
+            cap = cv2.VideoCapture(mp4_path)
+            try:
+                if cap.isOpened():
+                    n_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+                    if n_frames > 2:
+                        cap.set(cv2.CAP_PROP_POS_FRAMES, n_frames // 2)
+                    ok, frame = cap.read()
+                    if not ok or frame is None:
+                        cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                        ok, frame = cap.read()
+                    if ok and frame is not None:
+                        img = frame
+            finally:
+                cap.release()
+        if img is None or getattr(img, "size", 0) == 0:
+            return None, False
+
+        h, w = img.shape[:2]
+        if w > 360 and w > 0:
+            nh = max(1, int(round(h * (360.0 / w))))
+            img = cv2.resize(img, (360, nh), interpolation=cv2.INTER_AREA)
+
+        fd, tmp_path = tempfile.mkstemp(prefix="yt_cat_", suffix=".jpg")
+        os.close(fd)
+        if cv2.imwrite(tmp_path, img, [int(cv2.IMWRITE_JPEG_QUALITY), 85]):
+            return tmp_path, True
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
+    except Exception:
+        pass
+    return None, False
+
+
+def _get_category_llm_client(cfg, llm_state, log=None):
+    """Lazily check and instantiate the local LLM client once per drain_queue call."""
+    if llm_state is None:
+        llm_state = {"checked": False, "client": None}
+    if llm_state.get("checked"):
+        return llm_state.get("client")
+    llm_state["checked"] = True
+    if llm_state.get("client") is not None:
+        return llm_state["client"]
+
+    llm_cfg = cfg.get("llm") if isinstance(cfg, dict) and isinstance(cfg.get("llm"), dict) else None
+    if not llm_cfg or not llm_cfg.get("base_url") or not llm_cfg.get("model"):
+        return None
+    try:
+        import llm as llmmod
+        ok, msg, _ = llmmod.check_server(llm_cfg)
+        if not ok:
+            if log:
+                log(f"    category classifier: LLM unavailable ({msg}); using heuristic fallback")
+            return None
+        llm_state["client"] = llmmod.LLM(llm_cfg, log=log or (lambda *a: None))
+    except Exception as e:
+        if log:
+            log(f"    category classifier: LLM check failed ({e}); using heuristic fallback")
+        llm_state["client"] = None
+    return llm_state["client"]
+
+
+def _resolve_item_category(
+    it,
+    cfg,
+    yt_cfg,
+    work_root,
+    mp4_path=None,
+    thumb_path=None,
+    category_override=None,
+    llm_client=None,
+    llm_state=None,
+    log=None,
+):
+    """Resolve (category_id, category_name, source, reason) for a queued clip."""
+    raw_ov = str(category_override or "").strip()
+    if raw_ov and raw_ov.lower() != "auto" and raw_ov.isdigit():
+        return raw_ov, YT.category_name(raw_ov), "override", "Explicit category override"
+
+    cfg_cat = str(yt_cfg.get("category_id") or "auto").strip()
+    if raw_ov.lower() != "auto" and cfg_cat.lower() != "auto" and cfg_cat.isdigit():
+        return cfg_cat, YT.category_name(cfg_cat), "config", "Configured fixed category"
+
+    existing_id = str(it.get("category_id") or "").strip()
+    existing_src = str(it.get("category_source") or "").strip().lower()
+    if existing_id.isdigit() and YT.is_valid_category_id(existing_id) and existing_src in ("llm", "manual"):
+        return (
+            existing_id,
+            it.get("category_name") or YT.category_name(existing_id),
+            existing_src,
+            it.get("category_reason") or "",
+        )
+
+    active_llm = llm_client
+    if active_llm is None:
+        active_llm = _get_category_llm_client(cfg, llm_state, log=log)
+
+    enriched = _enrich_item_for_category(work_root, it)
+    tmp_img = None
+    created_tmp = False
+    try:
+        if active_llm is not None:
+            tmp_img, created_tmp = _extract_category_frame(mp4_path, thumb_path=thumb_path)
+        res = YT.classify_video_category(
+            enriched,
+            cfg=cfg,
+            llm_client=active_llm,
+            image_path=tmp_img,
+            log=log,
+        )
+        return res["category_id"], res["category_name"], res["source"], res["reason"]
+    finally:
+        if created_tmp and tmp_img and os.path.exists(tmp_img):
+            try:
+                os.remove(tmp_img)
+            except OSError:
+                pass
+
+
 def drain_queue(
     cfg,
     work_root,
@@ -958,11 +1159,13 @@ def drain_queue(
     only_filter=None,
     max_count=None,
     privacy_override=None,
+    category_override=None,
     schedule_hours_override=None,
     order_override=None,
     dry_run=False,
     ignore_paused=False,
     force_reupload=False,
+    llm_client=None,
     log=print,
 ):
     """Upload the next available daily batch from the persistent queue within PT quota."""
@@ -1019,6 +1222,7 @@ def drain_queue(
         if schedule_hours_override is not None
         else float(yt_cfg.get("schedule_spacing_hours") or 0)
     )
+    llm_state = {"checked": llm_client is not None, "client": llm_client}
 
     if dry_run:
         preview_cap = remaining if remaining > 0 else quota["daily_limit"]
@@ -1039,19 +1243,37 @@ def drain_queue(
         for it, pub_at in zip(batch_items, sched_times):
             mp4 = resolve_item_mp4(it)
             mb = (os.path.getsize(mp4) / (1024 * 1024)) if mp4 else 0.0
+            thumb_file = resolve_item_thumb(it)
+            cat_id, cat_name, cat_src, _ = _resolve_item_category(
+                it,
+                cfg,
+                yt_cfg,
+                work_root,
+                mp4_path=mp4,
+                thumb_path=thumb_file,
+                category_override=category_override,
+                llm_client=llm_client,
+                llm_state=llm_state,
+                log=log,
+            )
             vod_info = {"url": it["vod_url"]} if it.get("vod_url") else None
             body, notify_subs = YT.build_video_metadata(
-                it, yt_cfg, vod_info=vod_info, publish_at=pub_at, privacy_override=privacy_override
+                it,
+                yt_cfg,
+                vod_info=vod_info,
+                publish_at=pub_at,
+                privacy_override=privacy_override,
+                category_override=cat_id,
             )
             snip, st = body["snippet"], body["status"]
             sched_str = f" publishAt={st['publishAt']}" if st.get("publishAt") else ""
             missing_note = "" if mp4 else " [FILE MISSING]"
-            thumb_file = resolve_item_thumb(it)
             tmode = (it.get("thumbnail") or {}).get("mode") or "edited"
             thumb_note = f"thumb=yes ({tmode})" if thumb_file else "thumb=none"
+            cat_label = f"{cat_id} ({cat_name}, {cat_src})" if cat_name else f"{cat_id} ({cat_src})"
             log(
                 f"    [{it['id']}] ({mb:.1f} MB){missing_note} -> title={snip['title']!r} "
-                f"privacy={st['privacyStatus']}{sched_str} tags={len(snip.get('tags') or [])} notify={notify_subs} {thumb_note}"
+                f"privacy={st['privacyStatus']} category={cat_label}{sched_str} tags={len(snip.get('tags') or [])} notify={notify_subs} {thumb_note}"
             )
         plan = plan_upload_batches(q, yt_cfg)
         log(f"  next: {plan['instruction']}")
@@ -1177,13 +1399,37 @@ def drain_queue(
             log(f"    [{it['id']}] FAILED: MP4 file not found ({it.get('file_path')}) — returned to queue.")
             continue
 
+        thumb_file = resolve_item_thumb(it)
+        cat_id, cat_name, cat_src, cat_reason = _resolve_item_category(
+            it,
+            cfg,
+            yt_cfg,
+            work_root,
+            mp4_path=mp4,
+            thumb_path=thumb_file,
+            category_override=category_override,
+            llm_client=llm_client,
+            llm_state=llm_state,
+            log=log,
+        )
+        it["category_id"] = cat_id
+        it["category_name"] = cat_name
+        it["category_source"] = cat_src
+        it["category_reason"] = cat_reason
+
         vod_info = {"url": it["vod_url"]} if it.get("vod_url") else None
         body, notify_subs = YT.build_video_metadata(
-            it, yt_cfg, vod_info=vod_info, publish_at=pub_at, privacy_override=privacy_override
+            it,
+            yt_cfg,
+            vod_info=vod_info,
+            publish_at=pub_at,
+            privacy_override=privacy_override,
+            category_override=cat_id,
         )
         mb = os.path.getsize(mp4) / (1024 * 1024)
         sched_note = f" (scheduled {pub_at})" if pub_at else ""
-        log(f"    uploading [{it['id']}] ({mb:.1f} MB, {body['status']['privacyStatus']}{sched_note}): {body['snippet']['title']!r}")
+        cat_note = f"{cat_id}:{cat_name} [{cat_src}]" if cat_name else f"{cat_id} [{cat_src}]"
+        log(f"    uploading [{it['id']}] ({mb:.1f} MB, {body['status']['privacyStatus']}, cat={cat_note}{sched_note}): {body['snippet']['title']!r}")
 
         try:
             res = YT.upload_video(access_token, mp4, body, notify_subscribers=notify_subs, log=log)
@@ -1260,7 +1506,8 @@ def drain_queue(
             }
 
         tcfg = TH.resolve_thumbnail_cfg(cfg)
-        thumb_file = resolve_item_thumb(it)
+        res.setdefault("category_id", cat_id)
+        res.setdefault("category_name", cat_name or YT.category_name(cat_id))
         if tcfg.get("upload_to_youtube", True) and thumb_file:
             try:
                 th_res = YT.upload_thumbnail(

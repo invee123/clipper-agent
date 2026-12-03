@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""YouTube Shorts thumbnail extraction, OpenCV/YuNet + Vision LLM scoring, and safe-zone Anton editing."""
+"""YouTube Shorts thumbnail extraction, OpenCV/YuNet + Vision LLM art direction, and compositing."""
 import datetime as dt
 import json
 import os
@@ -18,6 +18,7 @@ import signals
 OUT_W, OUT_H = R.OUT_W, R.OUT_H
 
 THUMB_MODES = ("edited", "best_frame", "off")
+COMPOSITIONS = ("auto", "pip_card", "hero_face", "full_scene")
 TEXT_POSITIONS = ("auto", "top", "middle", "bottom")
 ACCENT_COLORS = ("yellow", "white", "red", "cyan")
 
@@ -29,11 +30,11 @@ ASS_COLORS = {
     "cyan": "&H00FFE500&",
 }
 
-# Safe vertical text bands on 1080x1920 (avoiding top Shorts UI & bottom caption/title chrome)
+# Safe vertical text anchors on 1080x1920
 SAFE_BANDS = {
-    "top": (220, 460, 330),
-    "middle": (800, 1060, 930),
-    "bottom": (1260, 1500, 1380),
+    "top": (120, 460, 290),
+    "middle": (780, 1080, 930),
+    "bottom": (1280, 1680, 1480),
 }
 
 DEFAULT_THUMBNAIL_CFG = {
@@ -55,12 +56,14 @@ THUMB_SCHEMA = {
     "type": "object",
     "properties": {
         "best_index": {"type": "integer"},
+        "composition": {"type": "string", "enum": ["pip_card", "hero_face", "full_scene"]},
+        "focal_x": {"type": "integer"},
         "headline": {"type": "string"},
-        "text_position": {"type": "string", "enum": ["top", "middle", "bottom"]},
+        "text_position": {"type": "string", "enum": ["bottom", "top"]},
         "accent_color": {"type": "string", "enum": ["yellow", "white", "red", "cyan"]},
         "reason": {"type": "string"},
     },
-    "required": ["best_index", "headline", "text_position", "accent_color", "reason"],
+    "required": ["best_index", "composition", "focal_x", "headline", "text_position", "accent_color", "reason"],
     "additionalProperties": False,
 }
 
@@ -68,6 +71,13 @@ _STOP_FILLERS = {
     "the", "a", "an", "and", "or", "of", "to", "in", "on", "at", "for", "from", "with", "this", "that", "it",
     "he", "she", "they", "we", "you", "his", "her", "their", "was", "were", "is", "are", "just", "then",
 }
+
+_DANGLING_TAIL = {
+    "A", "AN", "THE", "IN", "ON", "AT", "TO", "OF", "FOR", "WITH", "AND", "OR",
+    "BY", "MY", "HIS", "HER", "ITS", "FROM", "IS", "ARE", "WAS", "WERE",
+}
+
+MANIFEST_VERSION = 4
 
 
 def resolve_thumbnail_cfg(cfg):
@@ -138,7 +148,6 @@ def _audio_peak_time(wav_path):
         if not rms_db:
             return None
         bin_s = float(prof.get("bin_s") or 0.5)
-        # Skip the first 0.5s if possible so fade-ins/clicks don't dominate, unless short
         start_idx = 1 if len(rms_db) > 3 else 0
         best_idx = start_idx + int(np.argmax(rms_db[start_idx:]))
         return round(best_idx * bin_s + bin_s * 0.5, 2)
@@ -193,7 +202,6 @@ def choose_candidate_timestamps(
             break
         _add(float(val))
 
-    # If deduplication kept slightly fewer than num_candidates on short clips, relax min_sep
     if len(chosen) < num_candidates and (hi - lo) > 0.5:
         for val in np.linspace(lo, hi, num_candidates * 2):
             if len(chosen) >= num_candidates:
@@ -206,145 +214,414 @@ def choose_candidate_timestamps(
     return chosen[:num_candidates]
 
 
-def _load_track_points(clips_dir, clip_n, layout_name):
-    """Load tracking points [(t, cx), ...] from smart.json or face.txt if present."""
-    if not clips_dir or not clip_n:
-        return []
-    if layout_name == "smart":
-        sp = os.path.join(clips_dir, f"{clip_n}.smart.json")
-        if os.path.exists(sp):
-            try:
-                with open(sp, "r", encoding="utf-8") as f:
-                    raw = json.load(f)
-                return [(float(p[0]), float(p[1])) for p in raw if isinstance(p, (list, tuple)) and len(p) >= 2]
-            except Exception:
-                pass
-    fp = os.path.join(clips_dir, f"{clip_n}.face.txt")
-    if os.path.exists(fp):
-        pts = []
-        try:
-            with open(fp, "r", encoding="utf-8") as f:
-                for line in f:
-                    parts = line.split()
-                    if len(parts) >= 5 and parts[1] != "None" and float(parts[4]) >= 0.7:
-                        pts.append((float(parts[0]), float(parts[1])))
-        except Exception:
-            pass
-        return pts
-    return []
-
-
-def _interp_track_x(pts, t, cw, W, cut_path=None, yunet=None):
-    """Interpolate crop left-x at timestamp t from tracking points or YuNet fallback."""
-    if pts:
-        arr = np.array(pts, dtype=np.float64)
-        arr = arr[arr[:, 0].argsort()]
-        cx = float(np.interp(t, arr[:, 0], arr[:, 1]))
-        return int(round(max(0.0, min(float(W - cw), cx - cw / 2.0))))
-    if cut_path and yunet and os.path.exists(yunet):
-        try:
-            cap = cv2.VideoCapture(cut_path)
-            if cap.isOpened():
-                cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, t * 1000.0))
-                ok, fr = cap.read()
-                cap.release()
-                if ok and fr is not None:
-                    h, w = fr.shape[:2]
-                    sw = min(640, w)
-                    sh = max(2, int(round(sw * h / float(w))))
-                    sm = cv2.resize(fr, (sw, sh))
-                    det = cv2.FaceDetectorYN.create(yunet, "", (sw, sh), 0.6)
-                    _, faces = det.detect(sm)
-                    if faces is not None and len(faces):
-                        best = max(faces, key=lambda f: f[2] * f[3])
-                        cx = float((best[0] + best[2] / 2.0) * (w / float(sw)))
-                        return int(round(max(0.0, min(float(W - cw), cx - cw / 2.0))))
-        except Exception:
-            pass
-    return max(0, (W - cw) // 2)
-
-
-def _clean_frame_filter(layout, t, W, H, rcfg, track_pts, cut_path=None, yunet=None):
-    """Build single-frame ffmpeg filter graph replicating render.py geometry without burned captions."""
-    lay_name = (layout or {}).get("layout") or "crop"
-    cam = (layout or {}).get("cam")
-    hook_h = int(rcfg.get("hook_bar_h", 0) or 0)
-
-    if lay_name == "split" and cam:
-        (cx, cy, cw, ch), cam_h, (gx, gy, gw, gh), game_y, game_h = R.split_geometry(
-            cam, (layout or {}).get("game"), W, H, hook_h, (layout or {}).get("game_center_x")
-        )
-        sharpen = ",unsharp=5:5:0.8:5:5:0.0" if rcfg.get("sharpen_small_cam", True) and cw < 640 else ""
-        fc = (
-            f"[0:v]split=2[cam][game];"
-            f"[cam]crop={cw}:{ch}:{cx}:{cy},scale=1080:{cam_h}:flags=lanczos{sharpen},setsar=1[camf];"
-            f"[game]crop={gw}:{gh}:{gx}:{gy},scale=1080:{game_h}:flags=lanczos,setsar=1[gamef];"
-            f"[camf]pad=1080:1920:0:{hook_h}:black[padded];"
-            f"[padded][gamef]overlay=0:{game_y},setsar=1[v]"
-        )
-        return fc, True
-
-    if lay_name == "avatar" and cam:
-        ax, ay, aw, ah = [int(v) for v in cam]
-        ax = max(0, min(ax, W - aw))
-        ay = max(0, min(ay, H - ah))
-        gw = min(W, R.even(H * 9 / 16))
-        centre = (layout or {}).get("game_center_x") or W / 2.0
-        gx = int(max(0, min(centre - gw / 2.0, W - gw)))
-        if gx < ax + aw and gx + gw > ax:
-            gx = ax + aw if ax + aw + gw <= W else max(0, ax - gw)
-        tw = int(rcfg.get("avatar_w", 420) or 420)
-        th = R.even(tw * ah / aw)
-        if th > 700:
-            th = 700
-            tw = R.even(th * aw / ah)
-        bd = 6
-        py = OUT_H - th - 2 * bd - 90
-        px = 36
-        fc = (
-            f"[0:v]split=2[g][a];"
-            f"[g]crop={gw}:{H}:{gx}:0,scale=1080:1920:flags=lanczos,setsar=1[bg];"
-            f"[a]crop={aw}:{ah}:{ax}:{ay},scale={tw}:{th}:flags=lanczos,pad={tw + 2 * bd}:{th + 2 * bd}:{bd}:{bd}:white,setsar=1[av];"
-            f"[bg][av]overlay={px}:{py},setsar=1[v]"
-        )
-        return fc, True
-
-    if lay_name == "blur":
-        fw = OUT_W
-        fh = R.even(OUT_W * H / W)
-        fx = 0
-        if fh > OUT_H:
-            fh = OUT_H
-            fw = R.even(OUT_H * W / H)
-            fx = R.even((OUT_W - fw) / 2.0)
-        top = R.even((OUT_H - fh) / 2.0)
-        sigma = rcfg.get("blur_sigma", 12)
-        dim = rcfg.get("blur_dim", -0.12)
-        fc = (
-            f"[0:v]split=2[bgsrc][fg];"
-            f"[bgsrc]scale=270:480:force_original_aspect_ratio=increase:flags=bilinear,crop=270:480,gblur=sigma={sigma}:steps=2,"
-            f"scale=1080:1920:flags=bicubic,eq=brightness={dim}:saturation=1.1,setsar=1[bg];"
-            f"[fg]scale={fw}:{fh}:flags=lanczos,setsar=1[fgs];"
-            f"[bg][fgs]overlay={fx}:{top},setsar=1[v]"
-        )
-        return fc, True
-
-    cw = min(W, R.even(H * 9 / 16))
-    if lay_name in ("smart", "face"):
-        x = _interp_track_x(track_pts, t, cw, W, cut_path=cut_path, yunet=yunet)
-    else:
-        x = max(0, (W - cw) // 2)
-    return f"crop={cw}:{H}:{x}:0,scale=1080:1920:flags=lanczos,setsar=1", False
-
-
-def _extract_single_frame(src, t, out_path, vf_or_fc, is_fc=False):
+def _extract_single_frame(src, t, out_path, vf=None):
     cmd = ["ffmpeg", "-v", "error", "-y", "-ss", f"{max(0.0, float(t)):.2f}", "-i", src]
-    if is_fc:
-        cmd += ["-filter_complex", vf_or_fc, "-map", "[v]"]
-    elif vf_or_fc:
-        cmd += ["-vf", vf_or_fc]
+    if vf:
+        cmd += ["-vf", vf]
     cmd += ["-frames:v", "1", "-q:v", "2", out_path]
     subprocess.run(cmd, check=True, timeout=60)
+
+
+def _point_in_box(px, py, box, tol=18):
+    if not box or len(box) < 4:
+        return False
+    bx, by, bw, bh = box[:4]
+    return (bx - tol) <= px <= (bx + bw + tol) and (by - tol) <= py <= (by + bh + tol)
+
+
+def _detect_overlay_bounds(raw_bgr, face):
+    """Detect straight rectangular webcam overlay boundaries (x, y, w, h) around face on raw_bgr."""
+    H, W = raw_bgr.shape[:2]
+    fx, fy, fw, fh = [float(v) for v in face[:4]]
+    fcx = fx + fw / 2.0
+    fcy = fy + fh / 2.0
+
+    # Channel-max Sobel catches sharp OBS overlay borders even across iso-luminance color cuts
+    dx = np.max(np.abs(cv2.Sobel(raw_bgr, cv2.CV_32F, 1, 0, ksize=3)), axis=2)
+    dy = np.max(np.abs(cv2.Sobel(raw_bgr, cv2.CV_32F, 0, 1, ksize=3)), axis=2)
+
+    def _pick_seam(grad_mat, is_vertical, search_lo, search_hi, inward_dir):
+        if search_hi - search_lo < 4:
+            return None
+        if is_vertical:
+            sl = grad_mat[:, search_lo:search_hi]
+            fracs = np.mean(sl > 28.0, axis=0)
+            meds = np.median(sl, axis=0)
+        else:
+            sl = grad_mat[search_lo:search_hi, :]
+            fracs = np.mean(sl > 28.0, axis=1)
+            meds = np.median(sl, axis=1)
+        valid = np.where((fracs >= 0.74) & (meds >= 32.0))[0]
+        if valid.size == 0:
+            return None
+        # Anchor on the innermost seam closest to the face so distant gameplay lines are never chosen
+        if inward_dir > 0:
+            best_rel = int(np.max(valid))
+            cluster = valid[np.abs(valid - best_rel) <= 2]
+            return int(search_lo + int(np.max(cluster))) + 2
+        best_rel = int(np.min(valid))
+        cluster = valid[np.abs(valid - best_rel) <= 2]
+        return int(search_lo + int(np.min(cluster))) - 2
+
+    vy0 = max(0, int(round(fy - 0.10 * fh)))
+    vy1 = min(H, int(round(fy + 1.15 * fh)))
+    if vy1 - vy0 < 24:
+        return None
+    dx_v = dx[vy0:vy1, :]
+
+    left_lo = max(3, int(round(fcx - max(fw * 5.0, W * 0.65))))
+    left_hi = max(left_lo, int(round(fx - 0.10 * fw)))
+    right_lo = min(W - 3, int(round(fx + fw * 1.10)))
+    right_hi = min(W - 3, int(round(fcx + max(fw * 5.0, W * 0.65))))
+
+    det_x0 = _pick_seam(dx_v, True, left_lo, left_hi, +1)
+    det_x1 = _pick_seam(dx_v, True, right_lo, right_hi, -1)
+
+    bx0 = max(0, det_x0) if det_x0 is not None else 0
+    bx1 = min(W, det_x1) if det_x1 is not None else W
+    if bx1 - bx0 < max(48, int(round(fw * 1.2))):
+        bx0, bx1 = 0, W
+        det_x0 = det_x1 = None
+
+    # Rectangular webcam overlays are always bounded horizontally on at least one side
+    if det_x0 is None and det_x1 is None:
+        return None
+
+    hx0 = max(bx0 + 6, int(round(fx - 0.85 * fw)))
+    hx1 = min(bx1 - 6, int(round(fx + fw * 1.85)))
+    if hx1 - hx0 < 24:
+        hx0 = max(0, int(round(fx)))
+        hx1 = min(W, int(round(fx + fw)))
+    dy_h = dy[:, hx0:hx1]
+
+    top_lo = max(3, int(round(fcy - max(fh * 4.5, H * 0.72))))
+    top_hi = max(top_lo, int(round(fy - 0.25 * fh)))
+    bot_lo = min(H - 3, int(round(fy + fh * 1.10)))
+    bot_hi = min(H - 3, int(round(fcy + max(fh * 4.5, H * 0.72))))
+
+    det_y0 = _pick_seam(dy_h, False, top_lo, top_hi, +1)
+    det_y1 = _pick_seam(dy_h, False, bot_lo, bot_hi, -1)
+
+    by0 = max(0, det_y0) if det_y0 is not None else 0
+    by1 = min(H, det_y1) if det_y1 is not None else H
+    if by1 - by0 < max(48, int(round(fh * 1.2))):
+        by0, by1 = 0, H
+        det_y0 = det_y1 = None
+
+    if det_x0 is None and det_x1 is None and det_y0 is None and det_y1 is None:
+        return None
+    return (int(bx0), int(by0), int(bx1 - bx0), int(by1 - by0))
+
+
+def _tight_face_crop(raw_bgr, face, hint_cam=None, cam_box=None):
+    """Crop a clean square-ish head-and-shoulders portrait around face without border bleed."""
+    H, W = raw_bgr.shape[:2]
+    fx, fy, fw, fh = [float(v) for v in face[:4]]
+    fcx = fx + fw / 2.0
+    fcy = fy + fh / 2.0
+
+    box = cam_box if cam_box is not None else _detect_overlay_bounds(raw_bgr, face)
+    if box is None and _point_in_box(fcx, fcy, hint_cam, tol=20):
+        # Ignore stale layout.cam boxes that chop through the top of the forehead/hair
+        if float(hint_cam[1]) <= fy - fh * 0.25:
+            box = hint_cam
+
+    if box is not None:
+        hx, hy, hw, hh = [int(v) for v in box[:4]]
+        hx = max(0, min(W - 16, hx))
+        hy = max(0, min(H - 16, hy))
+        hw = max(16, min(W - hx, hw))
+        hh = max(16, min(H - hy, hh))
+        side = min(hw, hh, max(int(round(fw * 2.4)), int(round(fh * 2.2)), 180))
+        x0 = int(round(max(hx, min(hx + hw - side, fcx - side / 2.0))))
+        ideal_y0 = fcy + fh * 0.04 - side / 2.0
+        max_y0_headroom = fy - fh * 0.36
+        y0 = int(round(max(hy, min(hy + hh - side, min(ideal_y0, max_y0_headroom)))))
+        return raw_bgr[y0:y0 + side, x0:x0 + side].copy()
+
+    side = min(W, H, max(int(round(fw * 2.4)), int(round(fh * 2.2)), 180))
+    x0 = int(round(max(0.0, min(float(W - side), fcx - side / 2.0))))
+    ideal_y0 = fcy + fh * 0.04 - side / 2.0
+    max_y0_headroom = fy - fh * 0.36
+    y0 = int(round(max(0.0, min(float(H - side), min(ideal_y0, max_y0_headroom)))))
+    return raw_bgr[y0:y0 + side, x0:x0 + side].copy()
+
+
+def _pick_default_focal_x(raw_bgr, faces=None, layout=None):
+    """Pick a good horizontal focal percentage (0..100) for gameplay/scene away from corner webcam."""
+    H, W = raw_bgr.shape[:2]
+    conf_faces = [f for f in (faces or []) if len(f) >= 5 and f[4] >= 0.65]
+    exclude_box = None
+    if layout and layout.get("layout") == "avatar" and layout.get("cam"):
+        exclude_box = layout["cam"]
+    elif conf_faces:
+        bf = max(conf_faces, key=lambda f: f[2] * f[3])
+        if bf[2] < 0.16 * W:
+            exclude_box = [max(0, bf[0] - bf[2]), max(0, bf[1] - bf[3]), bf[2] * 3, bf[3] * 3]
+
+    if exclude_box is None and conf_faces:
+        bf = max(conf_faces, key=lambda f: f[2] * f[3])
+        return int(round(max(15.0, min(85.0, (bf[0] + bf[2] / 2.0) * 100.0 / float(W)))))
+
+    # Edge saliency center-of-mass excluding any corner webcam box
+    sw = 320
+    sh = max(2, int(round(sw * H / float(W))))
+    gray = cv2.cvtColor(cv2.resize(raw_bgr, (sw, sh)), cv2.COLOR_BGR2GRAY)
+    gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+    mag = np.abs(gx) + np.abs(gy)
+    if exclude_box:
+        sx = sw / float(W)
+        sy = sh / float(H)
+        ex0 = max(0, int(exclude_box[0] * sx))
+        ey0 = max(0, int(exclude_box[1] * sy))
+        ex1 = min(sw, int((exclude_box[0] + exclude_box[2]) * sx))
+        ey1 = min(sh, int((exclude_box[1] + exclude_box[3]) * sy))
+        mag[ey0:ey1, ex0:ex1] *= 0.05
+    col_energy = np.sum(mag, axis=0).astype(np.float64)
+    xs = np.linspace(0.0, 1.0, sw)
+    center_prior = 0.65 + 0.35 * np.exp(-(((xs - 0.52) / 0.35) ** 2))
+    prof = (col_energy ** 1.4) * center_prior
+    tot = float(np.sum(prof))
+    if tot > 1e-6:
+        fx = float(np.sum(np.arange(sw) * prof) / tot) * 100.0 / float(sw)
+    else:
+        fx = 55.0
+    if exclude_box:
+        ex_mid = (exclude_box[0] + exclude_box[2] / 2.0) / float(W)
+        if ex_mid < 0.35:
+            fx = max(56.0, fx)
+        elif ex_mid > 0.65:
+            fx = min(44.0, fx)
+    return int(round(max(22.0, min(78.0, fx))))
+
+
+def _alpha_paste_rounded_card(canvas, card_bgr, x, y, radius=32, border=8):
+    """Overlay card_bgr onto canvas with rounded corners, crisp white border, and soft drop shadow."""
+    ch, cw = card_bgr.shape[:2]
+    H, W = canvas.shape[:2]
+    total_w = cw + 2 * border
+    total_h = ch + 2 * border
+
+    # Rounded mask at 2x resolution for anti-aliased edges
+    ss = 2
+    mask_hi = np.zeros((total_h * ss, total_w * ss), dtype=np.uint8)
+    r_hi = max(4, (radius + border) * ss)
+    w_hi, h_hi = total_w * ss, total_h * ss
+    cv2.rectangle(mask_hi, (r_hi, 0), (w_hi - r_hi, h_hi), 255, -1)
+    cv2.rectangle(mask_hi, (0, r_hi), (w_hi, h_hi - r_hi), 255, -1)
+    for cx, cy in ((r_hi, r_hi), (w_hi - r_hi, r_hi), (r_hi, h_hi - r_hi), (w_hi - r_hi, h_hi - r_hi)):
+        cv2.circle(mask_hi, (cx, cy), r_hi, 255, -1)
+    outer_mask = cv2.resize(mask_hi, (total_w, total_h), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
+
+    # Inner card mask
+    inner_hi = np.zeros((ch * ss, cw * ss), dtype=np.uint8)
+    ri_hi = max(2, radius * ss)
+    wi_hi, hi_hi = cw * ss, ch * ss
+    cv2.rectangle(inner_hi, (ri_hi, 0), (wi_hi - ri_hi, hi_hi), 255, -1)
+    cv2.rectangle(inner_hi, (0, ri_hi), (wi_hi, hi_hi - ri_hi), 255, -1)
+    for cx, cy in ((ri_hi, ri_hi), (wi_hi - ri_hi, ri_hi), (ri_hi, hi_hi - ri_hi), (wi_hi - ri_hi, hi_hi - ri_hi)):
+        cv2.circle(inner_hi, (cx, cy), ri_hi, 255, -1)
+    inner_mask = cv2.resize(inner_hi, (cw, ch), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
+
+    # Soft drop shadow on canvas
+    pad = 40
+    sh_buf = np.zeros((total_h + 2 * pad, total_w + 2 * pad), dtype=np.float32)
+    sh_buf[pad:pad + total_h, pad:pad + total_w] = outer_mask
+    sh_blur = cv2.GaussianBlur(sh_buf, (41, 41), 16) * 0.55
+
+    sy0 = max(0, y + 10 - pad)
+    sx0 = max(0, x - pad)
+    sy1 = min(H, y + 10 - pad + sh_blur.shape[0])
+    sx1 = min(W, x - pad + sh_blur.shape[1])
+    by0 = sy0 - (y + 10 - pad)
+    bx0 = sx0 - (x - pad)
+    by1 = by0 + (sy1 - sy0)
+    bx1 = bx0 + (sx1 - sx0)
+    if sy1 > sy0 and sx1 > sx0:
+        sa = sh_blur[by0:by1, bx0:bx1, None]
+        canvas[sy0:sy1, sx0:sx1] = np.clip(
+            canvas[sy0:sy1, sx0:sx1].astype(np.float32) * (1.0 - sa), 0, 255
+        ).astype(np.uint8)
+
+    # White rounded border frame + inner reaction image
+    framed = np.full((total_h, total_w, 3), 248, dtype=np.uint8)
+    im_a = inner_mask[:, :, None]
+    framed[border:border + ch, border:border + cw] = np.clip(
+        card_bgr.astype(np.float32) * im_a + framed[border:border + ch, border:border + cw].astype(np.float32) * (1.0 - im_a),
+        0, 255,
+    ).astype(np.uint8)
+
+    # Paste onto canvas
+    cy0, cx0 = max(0, y), max(0, x)
+    cy1, cx1 = min(H, y + total_h), min(W, x + total_w)
+    fy0, fx0 = cy0 - y, cx0 - x
+    fy1, fx1 = fy0 + (cy1 - cy0), fx0 + (cx1 - cx0)
+    if cy1 > cy0 and cx1 > cx0:
+        oa = outer_mask[fy0:fy1, fx0:fx1, None]
+        roi = canvas[cy0:cy1, cx0:cx1].astype(np.float32)
+        fg = framed[fy0:fy1, fx0:fx1].astype(np.float32)
+        canvas[cy0:cy1, cx0:cx1] = np.clip(fg * oa + roi * (1.0 - oa), 0, 255).astype(np.uint8)
+    return canvas
+
+
+def _strip_is_visually_rich(strip_bgr):
+    """Return True if a horizontal gameplay strip has rich visual detail rather than flat grass/wall."""
+    if strip_bgr is None or strip_bgr.size == 0 or strip_bgr.shape[0] < 16 or strip_bgr.shape[1] < 16:
+        return False
+    sm = cv2.resize(strip_bgr, (160, 160), interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(sm, cv2.COLOR_BGR2GRAY)
+    luma_std = float(np.std(gray))
+    gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+    flat_frac = float(np.mean((np.abs(gx) + np.abs(gy)) < 12.0))
+    return bool(luma_std >= 32.0 or (luma_std >= 24.0 and flat_frac <= 0.78))
+
+
+def compose_vertical_frame(raw_bgr, faces=None, composition="auto", focal_x=None, layout=None):
+    """Compose a clean 1080x1920 vertical thumbnail frame from a raw 16:9 BGR image."""
+    H, W = raw_bgr.shape[:2]
+    if H > W and abs(W / float(H) - (OUT_W / float(OUT_H))) < 0.08:
+        return cv2.resize(raw_bgr, (OUT_W, OUT_H), interpolation=cv2.INTER_LANCZOS4)
+
+    conf_faces = [f for f in (faces or []) if len(f) >= 5 and f[4] >= 0.65]
+    best_face = max(conf_faces, key=lambda f: f[2] * f[3]) if conf_faces else None
+    is_avatar = bool(layout and layout.get("layout") == "avatar" and layout.get("cam"))
+    hint_cam = (layout or {}).get("cam")
+    cam_box = None
+    if best_face is not None and not is_avatar:
+        cam_box = _detect_overlay_bounds(raw_bgr, best_face)
+        if cam_box is None and _point_in_box(best_face[0] + best_face[2] / 2.0, best_face[1] + best_face[3] / 2.0, hint_cam, tol=20):
+            if float(hint_cam[1]) <= float(best_face[1]) - float(best_face[3]) * 0.25:
+                cam_box = hint_cam
+
+    cw_bg = min(W, max(2, R.even(H * 9 / 16)))
+    has_rich_gameplay = False
+    if cam_box is not None:
+        ex, _ey, ew, _eh = [float(v) for v in cam_box[:4]]
+        left_end = max(0, int(round(ex)) - 4)
+        right_start = min(W, int(round(ex + ew)) + 4)
+        cand_strips = []
+        if left_end >= cw_bg:
+            cand_strips.append(raw_bgr[:, :left_end])
+        if W - right_start >= cw_bg:
+            cand_strips.append(raw_bgr[:, right_start:])
+        has_rich_gameplay = any(_strip_is_visually_rich(s) for s in cand_strips)
+
+    has_large_cam = bool(
+        best_face is not None
+        and not is_avatar
+        and (
+            float(best_face[2]) >= 0.14 * W
+            or (
+                cam_box is not None
+                and 0.36 * W <= float(cam_box[2]) <= 0.85 * W
+            )
+        )
+    )
+
+    comp = str(composition or "auto").strip().lower()
+    if comp not in COMPOSITIONS:
+        comp = "auto"
+
+    if comp == "auto":
+        if is_avatar:
+            comp = "pip_card"
+        elif best_face is not None:
+            comp = "hero_face" if (float(best_face[2]) >= 0.14 * W or (has_large_cam and not has_rich_gameplay)) else "pip_card"
+        else:
+            comp = "full_scene"
+    elif comp == "pip_card":
+        if best_face is not None and not is_avatar and (float(best_face[2]) >= 0.16 * W or (has_large_cam and not has_rich_gameplay)):
+            # Large webcam with flat/empty background leaves no rich gameplay; use hero_face
+            comp = "hero_face"
+
+    if comp == "hero_face":
+        if best_face is not None and (float(best_face[2]) >= 0.08 * W or cam_box is not None):
+            fx, fy, fw, fh = [float(v) for v in best_face[:4]]
+            fcx, fcy = fx + fw / 2.0, fy + fh / 2.0
+            if cam_box is not None and (cam_box[2] < W * 0.92 or cam_box[3] < H * 0.92):
+                hx, hy, hw, hh = [int(v) for v in cam_box[:4]]
+                hx = max(0, min(W - 16, hx))
+                hy = max(0, min(H - 16, hy))
+                hw = max(16, min(W - hx, hw))
+                hh = max(16, min(H - hy, hh))
+                ch = min(hh, H)
+                cw = min(hw, max(2, R.even(ch * 9 / 16)))
+                ch = min(ch, max(2, R.even(cw * 16 / 9)))
+                if cw >= 180 and ch >= 320:
+                    x0 = int(round(max(hx, min(hx + hw - cw, fcx - cw / 2.0))))
+                    ideal_y0 = fcy + fh * 0.12 - ch / 2.0
+                    max_y0 = fy - fh * 0.35
+                    y0 = int(round(max(hy, min(hy + hh - ch, min(ideal_y0, max_y0)))))
+                    crop = raw_bgr[y0:y0 + ch, x0:x0 + cw]
+                    return cv2.resize(crop, (OUT_W, OUT_H), interpolation=cv2.INTER_LANCZOS4)
+            if fw >= 0.08 * W:
+                ch = min(H, max(int(round(fh * 4.0)), 640))
+                cw = min(W, max(2, R.even(ch * 9 / 16)))
+                ch = min(H, max(2, R.even(cw * 16 / 9)))
+                x0 = int(round(max(0.0, min(float(W - cw), fcx - cw / 2.0))))
+                ideal_y0 = fcy + fh * 0.15 - ch / 2.0
+                max_y0 = fy - fh * 0.35
+                y0 = int(round(max(0.0, min(float(H - ch), min(ideal_y0, max_y0)))))
+                crop = raw_bgr[y0:y0 + ch, x0:x0 + cw]
+                return cv2.resize(crop, (OUT_W, OUT_H), interpolation=cv2.INTER_LANCZOS4)
+        # Fallback if face too tiny or absent
+        comp = "pip_card" if (best_face is not None or is_avatar) else "full_scene"
+
+    fx_pct = int(focal_x) if focal_x is not None else _pick_default_focal_x(raw_bgr, faces=faces, layout=layout)
+    fx_pct = max(15, min(85, fx_pct))
+    cw = min(W, max(2, R.even(H * 9 / 16)))
+    cx_px = W * (fx_pct / 100.0)
+    gx0 = int(round(max(0.0, min(float(W - cw), cx_px - cw / 2.0))))
+
+    # Keep the 9:16 background strictly outside any corner/side webcam when a clean gameplay strip exists
+    exclude_box = hint_cam if is_avatar else cam_box
+    if exclude_box is None and best_face is not None and not is_avatar and float(best_face[2]) < 0.095 * W:
+        fx, fy, fw, fh = [float(v) for v in best_face[:4]]
+        exclude_box = [max(0.0, fx - fw), max(0.0, fy - fh), fw * 3.0, fh * 3.0]
+    if exclude_box is not None:
+        ex, _ey, ew, _eh = [float(v) for v in exclude_box[:4]]
+        left_hi = int(round(ex)) - 4 - cw
+        right_lo = int(round(ex + ew)) + 4
+        right_hi = W - cw
+        intervals = []
+        if left_hi >= 0:
+            intervals.append((0, left_hi))
+        if right_lo <= right_hi:
+            intervals.append((right_lo, right_hi))
+        if intervals:
+            gx0 = int(min(
+                (max(lo, min(hi, gx0)) for lo, hi in intervals),
+                key=lambda cand: abs(cand - gx0),
+            ))
+            fx_pct = int(round((gx0 + cw / 2.0) * 100.0 / float(W)))
+
+    bg = cv2.resize(raw_bgr[:, gx0:gx0 + cw], (OUT_W, OUT_H), interpolation=cv2.INTER_LANCZOS4)
+
+    if comp == "pip_card" and (best_face is not None or is_avatar):
+        if is_avatar:
+            ax, ay, aw, ah = [int(v) for v in hint_cam[:4]]
+            ax = max(0, min(W - 16, ax))
+            ay = max(0, min(H - 16, ay))
+            aw = max(16, min(W - ax, aw))
+            ah = max(16, min(H - ay, ah))
+            card_src = raw_bgr[ay:ay + ah, ax:ax + aw].copy()
+            card_w = 390
+            card_h = R.even(card_w * ah / float(aw))
+            if card_h > 480:
+                card_h = 480
+                card_w = R.even(card_h * aw / float(ah))
+        else:
+            card_src = _tight_face_crop(raw_bgr, best_face, hint_cam=hint_cam, cam_box=cam_box)
+            card_w, card_h = 420, 420
+        card_resized = cv2.resize(card_src, (card_w, card_h), interpolation=cv2.INTER_LANCZOS4)
+        # Place reaction card cleanly in top-right (or top-left if focal action sits right)
+        card_x = 44 if fx_pct >= 68 else (OUT_W - card_w - 16 - 44)
+        card_y = 92
+        bg = _alpha_paste_rounded_card(bg, card_resized, card_x, card_y, radius=32, border=8)
+
+    return bg
 
 
 def extract_candidate_frames(
@@ -361,16 +638,16 @@ def extract_candidate_frames(
     force=False,
     log=print,
 ):
-    """Extract candidate 1080x1920 frames (preferring clean cut_path without burned captions).
+    """Extract candidate frames (raw 16:9 when cut_path exists, plus 1080x1920 vertical previews).
 
-    Returns (candidates_list, source_kind) where source_kind is 'clean' or 'mp4'.
+    Returns (candidates_list, source_kind, audio_peak_t) where source_kind is 'clean' or 'mp4'.
     """
     cfg = cfg or {}
     rcfg = cfg.get("render") if isinstance(cfg.get("render"), dict) else {}
     os.makedirs(out_dir, exist_ok=True)
     manifest_path = os.path.join(out_dir, "candidates.json")
 
-    use_clean = bool(cut_path and os.path.exists(cut_path) and layout and layout.get("layout"))
+    use_clean = bool(cut_path and os.path.exists(cut_path))
     src_path = cut_path if use_clean else video_path
     if not src_path or not os.path.exists(src_path):
         raise FileNotFoundError(f"No video source available for thumbnail extraction ({cut_path or video_path})")
@@ -383,18 +660,19 @@ def extract_candidate_frames(
             cands = cached.get("candidates") if isinstance(cached, dict) else None
             if (
                 isinstance(cands, list)
+                and cached.get("v") == MANIFEST_VERSION
                 and len(cands) == int(num_candidates)
                 and cached.get("source") == source_kind
                 and cached.get("src_path") == src_path
                 and all(os.path.exists(c.get("path", "")) for c in cands)
+                and (not use_clean or all(os.path.exists(c.get("raw_path", "")) for c in cands))
             ):
                 return cands, source_kind, cached.get("audio_peak_t")
         except Exception:
             pass
 
-    # Clean stale candidate JPEGs before regenerating
     for fn in os.listdir(out_dir):
-        if re.match(r"^cand_\d+\.jpg$", fn) or fn == "sheet.jpg":
+        if re.match(r"^(?:cand|raw)_\d+\.jpg$", fn) or fn == "sheet.jpg":
             try:
                 os.remove(os.path.join(out_dir, fn))
             except OSError:
@@ -418,24 +696,29 @@ def extract_candidate_frames(
 
     candidates = []
     if use_clean:
-        W, H = R.probe_wh(cut_path)
-        lay_name = layout.get("layout")
-        track_pts = _load_track_points(clips_dir, clip_n, lay_name) if lay_name in ("smart", "face") else []
         for idx, t in enumerate(ts_list):
-            fp = os.path.join(out_dir, f"cand_{idx}.jpg")
-            filt, is_fc = _clean_frame_filter(layout, t, W, H, rcfg, track_pts, cut_path=cut_path, yunet=yunet)
-            _extract_single_frame(cut_path, t, fp, filt, is_fc=is_fc)
-            candidates.append({"idx": idx, "t": t, "path": fp, "source": "clean"})
+            raw_fp = os.path.join(out_dir, f"raw_{idx}.jpg")
+            cand_fp = os.path.join(out_dir, f"cand_{idx}.jpg")
+            _extract_single_frame(cut_path, t, raw_fp, vf=None)
+            candidates.append({"idx": idx, "t": t, "raw_path": raw_fp, "path": cand_fp, "source": "clean"})
+        score_candidate_frames(candidates, yunet=yunet, audio_peak_t=audio_peak_t)
+        for c in candidates:
+            raw_im = cv2.imread(c["raw_path"])
+            if raw_im is not None:
+                vert = compose_vertical_frame(raw_im, faces=c.get("faces"), composition="auto", layout=layout)
+                cv2.imwrite(c["path"], vert, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
     else:
         vf = f"scale={OUT_W}:{OUT_H}:force_original_aspect_ratio=decrease,pad={OUT_W}:{OUT_H}:(ow-iw)/2:(oh-ih)/2,setsar=1"
         for idx, t in enumerate(ts_list):
             fp = os.path.join(out_dir, f"cand_{idx}.jpg")
-            _extract_single_frame(src_path, t, fp, vf, is_fc=False)
+            _extract_single_frame(src_path, t, fp, vf=vf)
             candidates.append({"idx": idx, "t": t, "path": fp, "source": "mp4"})
+        score_candidate_frames(candidates, yunet=yunet, audio_peak_t=audio_peak_t)
 
     with open(manifest_path, "w", encoding="utf-8") as f:
         json.dump(
             {
+                "v": MANIFEST_VERSION,
                 "source": source_kind,
                 "src_path": src_path,
                 "dur": dur,
@@ -453,7 +736,6 @@ def _mouth_expressiveness(gray, face_row):
     x, y, w, h = [float(face_row[i]) for i in range(4)]
     if w <= 12 or h <= 12:
         return 0.0
-    # YuNet landmarks: [re_x, re_y, le_x, le_y, nose_x, nose_y, rm_x, rm_y, lm_x, lm_y] at indices 4..13
     mouth_span = 0.0
     if len(face_row) >= 14:
         rm_x, rm_y, lm_x, lm_y = float(face_row[10]), float(face_row[11]), float(face_row[12]), float(face_row[13])
@@ -472,17 +754,18 @@ def _mouth_expressiveness(gray, face_row):
 
 
 def score_candidate_frames(candidates, yunet=None, audio_peak_t=None):
-    """Score extracted candidate frames deterministically with OpenCV + YuNet."""
+    """Score extracted candidate frames deterministically with OpenCV + YuNet, rejecting dark/menu frames."""
     det = None
     if yunet and os.path.exists(yunet):
         try:
-            det = cv2.FaceDetectorYN.create(yunet, "", (540, 960), 0.6)
+            det = cv2.FaceDetectorYN.create(yunet, "", (640, 360), 0.6)
         except Exception:
             det = None
 
     raw_metrics = []
     for c in candidates:
-        im = cv2.imread(c["path"])
+        inspect_path = c.get("raw_path") or c["path"]
+        im = cv2.imread(inspect_path)
         if im is None:
             raw_metrics.append({"valid": False})
             continue
@@ -492,24 +775,49 @@ def score_candidate_frames(candidates, yunet=None, audio_peak_t=None):
         luma_mean = float(np.mean(gray))
         luma_std = float(np.std(gray))
         sat_mean = float(np.mean(hsv[:, :, 1]))
+        dark_frac = float(np.mean(gray < 28))
+        bright_frac = float(np.mean(gray > 240))
+
+        # Flatness metric catches UI/text menus ("Success!", "Skill Tree")
+        sm_gray_grad = cv2.resize(gray, (320, max(2, int(round(320 * h / float(w))))))
+        gx = cv2.Sobel(sm_gray_grad, cv2.CV_32F, 1, 0, ksize=3)
+        gy = cv2.Sobel(sm_gray_grad, cv2.CV_32F, 0, 1, ksize=3)
+        flat_frac = float(np.mean((np.abs(gx) + np.abs(gy)) < 8.0))
 
         y0, y1 = int(h * 0.10), int(h * 0.90)
         x0, x1 = int(w * 0.10), int(w * 0.90)
         sharp = float(cv2.Laplacian(gray[y0:y1, x0:x1], cv2.CV_64F).var())
-        is_bad = (luma_mean < 18.0 or luma_mean > 245.0 or luma_std < 12.0)
+
+        is_bad = (
+            luma_mean < 24.0
+            or luma_mean > 242.0
+            or luma_std < 14.0
+            or dark_frac > 0.45
+            or bright_frac > 0.65
+            or (flat_frac > 0.88 and sat_mean < 45.0)
+        )
 
         faces_out = []
         expr = 0.0
+        face_sharp = 0.0
         if det is not None:
-            sm = cv2.resize(im, (540, 960))
-            det.setInputSize((540, 960))
+            sw = 640 if w >= h else 540
+            sh = max(2, int(round(sw * h / float(w))))
+            sm = cv2.resize(im, (sw, sh))
+            det.setInputSize((sw, sh))
             _, detected = det.detect(sm)
             if detected is not None and len(detected):
-                sx = w / 540.0
-                sy = h / 960.0
+                sx = w / float(sw)
+                sy = h / float(sh)
                 sm_gray = cv2.cvtColor(sm, cv2.COLOR_BGR2GRAY)
                 best_row = max(detected, key=lambda f: f[2] * f[3])
                 expr = _mouth_expressiveness(sm_gray, best_row)
+                fx0 = max(0, int(best_row[0]))
+                fy0 = max(0, int(best_row[1]))
+                fx1 = min(sw, int(best_row[0] + best_row[2]))
+                fy1 = min(sh, int(best_row[1] + best_row[3]))
+                if fx1 > fx0 + 4 and fy1 > fy0 + 4:
+                    face_sharp = float(cv2.Laplacian(sm_gray[fy0:fy1, fx0:fx1], cv2.CV_64F).var())
                 for f in detected:
                     faces_out.append([
                         int(round(f[0] * sx)),
@@ -522,10 +830,15 @@ def score_candidate_frames(candidates, yunet=None, audio_peak_t=None):
         is_peak = bool(audio_peak_t is not None and abs(float(c.get("t", 0.0)) - float(audio_peak_t)) <= 1.2)
         raw_metrics.append({
             "valid": True,
+            "raw_w": w,
+            "raw_h": h,
             "luma_mean": round(luma_mean, 1),
             "luma_std": round(luma_std, 1),
             "sat_mean": round(sat_mean, 1),
+            "dark_frac": round(dark_frac, 3),
+            "flat_frac": round(flat_frac, 3),
             "sharpness": round(sharp, 1),
+            "face_sharpness": round(face_sharp, 1),
             "is_bad": is_bad,
             "faces": faces_out,
             "expressiveness": expr,
@@ -537,40 +850,47 @@ def score_candidate_frames(candidates, yunet=None, audio_peak_t=None):
     if max_sharp <= 0:
         max_sharp = 1.0
 
+    fsharp_vals = [m["face_sharpness"] for m in raw_metrics if m.get("valid") and not m.get("is_bad") and m.get("face_sharpness", 0) > 0]
+    max_fsharp = max(fsharp_vals) if fsharp_vals else 1.0
+
     for c, m in zip(candidates, raw_metrics):
         if not m.get("valid"):
             c.update({"luma_mean": 0.0, "luma_std": 0.0, "sharpness": 0.0, "faces": [],
                       "expressiveness": 0.0, "is_bad": True, "is_peak": False, "heuristic_score": 0.0})
             continue
         sharp_norm = min(1.0, m["sharpness"] / max_sharp)
-        sharp_pts = 32.0 * sharp_norm
+        fsharp_norm = min(1.0, m["face_sharpness"] / max_fsharp) if m["face_sharpness"] > 0 else sharp_norm
+        sharp_pts = 24.0 * (0.65 * fsharp_norm + 0.35 * sharp_norm)
 
         face_pts = 0.0
         conf_faces = [f for f in m["faces"] if f[4] >= 0.65]
+        raw_area = float(max(1, m["raw_w"] * m["raw_h"]))
         if conf_faces:
             bf = max(conf_faces, key=lambda f: f[2] * f[3])
-            area_frac = (bf[2] * bf[3]) / float(OUT_W * OUT_H)
-            size_score = min(1.0, area_frac / 0.12)  # ~12% of vertical frame is ideal close reaction
-            cx = bf[0] + bf[2] / 2.0
-            center_bonus = max(0.0, 1.0 - abs(cx - OUT_W / 2.0) / (OUT_W * 0.5))
-            face_pts = 32.0 * (0.50 * bf[4] + 0.35 * size_score + 0.15 * center_bonus)
+            area_frac = (bf[2] * bf[3]) / raw_area
+            size_score = min(1.0, area_frac / 0.04)
+            face_pts = 32.0 * (0.55 * bf[4] + 0.45 * size_score)
 
-        expr_pts = 12.0 * m["expressiveness"] if conf_faces else 0.0
-        # Exposure centered near 115 + vibrant saturation
-        exp_dist = abs(m["luma_mean"] - 115.0) / 115.0
+        expr_pts = 16.0 * m["expressiveness"] if conf_faces else 0.0
+        exp_dist = abs(m["luma_mean"] - 122.0) / 122.0
         exp_score = max(0.0, 1.0 - exp_dist)
-        sat_score = min(1.0, m["sat_mean"] / 110.0)
-        color_pts = 14.0 * (0.55 * exp_score + 0.45 * sat_score)
+        sat_score = min(1.0, m["sat_mean"] / 100.0)
+        rich_score = max(0.0, 1.0 - max(0.0, m["flat_frac"] - 0.35) / 0.65)
+        color_pts = 18.0 * (0.35 * exp_score + 0.35 * sat_score + 0.30 * rich_score)
         peak_pts = 10.0 if m["is_peak"] else 0.0
 
         total = sharp_pts + face_pts + expr_pts + color_pts + peak_pts
         if m["is_bad"]:
-            total -= 50.0
+            total -= 55.0
         total = round(max(0.0, min(100.0, total)), 1)
 
         c.update({
+            "raw_w": m["raw_w"],
+            "raw_h": m["raw_h"],
             "luma_mean": m["luma_mean"],
             "luma_std": m["luma_std"],
+            "dark_frac": m["dark_frac"],
+            "flat_frac": m["flat_frac"],
             "sharpness": m["sharpness"],
             "faces": m["faces"],
             "expressiveness": m["expressiveness"],
@@ -582,20 +902,26 @@ def score_candidate_frames(candidates, yunet=None, audio_peak_t=None):
 
 
 def build_contact_sheet(candidates, sheet_path):
-    """Build a labeled 270x480-per-tile JPEG contact sheet with [0]..[N-1] badges."""
+    """Build a labeled contact sheet JPEG with [0]..[N-1] badges (16:9 tiles for raw frames, 9:16 for MP4)."""
     items = list(candidates[:12])
     if not items:
         raise ValueError("No candidates to build contact sheet")
     n = len(items)
-    cols = min(4, n) if n <= 4 else (4 if n <= 8 else 4)
+    use_raw = any(c.get("raw_path") and os.path.exists(c.get("raw_path", "")) for c in items)
+    if use_raw:
+        tw, th = 384, 216
+        cols = min(4, n) if n <= 4 else 4
+    else:
+        tw, th = 270, 480
+        cols = min(4, n) if n <= 4 else 4
     rows = int(np.ceil(n / float(cols)))
-    tw, th = 270, 480
     canvas = np.zeros((rows * th, cols * tw, 3), dtype=np.uint8)
 
     for idx, c in enumerate(items):
         r = idx // cols
         col = idx % cols
-        im = cv2.imread(c["path"])
+        img_p = c.get("raw_path") if (use_raw and c.get("raw_path") and os.path.exists(c["raw_path"])) else c["path"]
+        im = cv2.imread(img_p)
         if im is None:
             tile = np.zeros((th, tw, 3), dtype=np.uint8)
         else:
@@ -614,26 +940,37 @@ def build_contact_sheet(candidates, sheet_path):
     return sheet_path
 
 
+def _mask_thumb_profanity(text):
+    """Mask profanity including standalone 'ass' so headlines stay clean on covers."""
+    s = R.mask(text)
+    s = re.sub(r"\bass\b", "a**", s, flags=re.I)
+    return s
+
+
 def _sanitize_headline(raw, max_words=4):
-    """Normalize headline to 1-max_words punchy uppercase words, profanity-masked, <= 26 chars."""
+    """Normalize headline to complete 1-max_words punchy uppercase words, stripping dangling tails."""
     txt = re.sub(r"[{}\\]", "", str(raw or "")).strip()
-    txt = R.mask(txt)
+    txt = _mask_thumb_profanity(txt)
     txt = re.sub(r"[^\w\s$!?'*-]", " ", txt)
     words = [w for w in txt.split() if w]
     if not words:
         return ""
     words = words[:max(2, int(max_words or 4))]
-    joined = " ".join(words).upper()
-    while len(joined) > 26 and len(words) > 2:
+    while len(words) > 2 and words[-1].upper().strip("!?.,'\"") in _DANGLING_TAIL:
         words.pop()
+    joined = " ".join(words).upper()
+    while len(joined) > 24 and len(words) > 2:
+        words.pop()
+        while len(words) > 2 and words[-1].upper().strip("!?.,'\"") in _DANGLING_TAIL:
+            words.pop()
         joined = " ".join(words).upper()
-    if len(joined) > 26:
-        joined = joined[:26].rsplit(" ", 1)[0].strip() or joined[:26]
+    if len(joined) > 24:
+        joined = joined[:24].rsplit(" ", 1)[0].strip() or joined[:24]
     return joined
 
 
 def derive_thumbnail_headline(title, hook="", max_words=4):
-    """Deterministically derive a punchy 2-4 word ALL-CAPS thumbnail headline from hook or title."""
+    """Deterministically derive a punchy complete ALL-CAPS thumbnail headline from hook or title."""
     max_words = max(2, min(5, int(max_words or 4)))
     clean_hook = _sanitize_headline(hook, max_words=max_words)
     hook_words = clean_hook.split()
@@ -641,21 +978,19 @@ def derive_thumbnail_headline(title, hook="", max_words=4):
     if 2 <= len(hook_words) <= max_words and clean_hook not in generic_hooks:
         return clean_hook
 
-    raw_title = R.mask(re.sub(r"[{}\\]", "", str(title or "")).strip())
+    raw_title = _mask_thumb_profanity(re.sub(r"[{}\\]", "", str(title or "")).strip())
     raw_words = re.findall(r"[$*A-Za-z0-9']+|[!?]+", raw_title)
     words = [w for w in raw_words if not re.fullmatch(r"[!?]+", w)]
     if not words:
         return clean_hook or "WATCH THIS"
 
-    # Prefer dramatic window near numbers/$ or end of title, stripping leading filler words
     filtered = [w for w in words if w.lower() not in _STOP_FILLERS]
     pool = filtered if len(filtered) >= 2 else words
-    pick_words = pool[-max_words:] if len(pool) > max_words else pool
-    # Prefer a window containing a dollar/number token if present in pool
+    pick_words = pool[-min(3, max_words):] if len(pool) > max_words else pool
     for i, w in enumerate(pool):
         if "$" in w or any(ch.isdigit() for ch in w):
-            start = max(0, min(i - 1, len(pool) - max_words))
-            pick_words = pool[start:start + max_words]
+            start = max(0, min(i - 1, len(pool) - min(3, max_words)))
+            pick_words = pool[start:start + min(3, max_words)]
             break
     out = _sanitize_headline(" ".join(pick_words), max_words=max_words)
     return out or "WATCH THIS"
@@ -670,7 +1005,7 @@ def _overlap_area(box_a, box_b):
 
 
 def pick_safe_text_position(faces, requested="auto"):
-    """Choose top/middle/bottom safe band minimizing overlap with YuNet faces."""
+    """Choose top/middle/bottom safe band minimizing overlap with YuNet faces on 1080x1920."""
     req = str(requested or "auto").strip().lower()
     conf_boxes = [
         (f[0], f[1], f[0] + f[2], f[1] + f[3])
@@ -680,7 +1015,7 @@ def pick_safe_text_position(faces, requested="auto"):
 
     def band_overlap(pos):
         y0, y1, _ = SAFE_BANDS[pos]
-        band_box = (80, y0, OUT_W - 80, y1)
+        band_box = (60, y0, OUT_W - 60, y1)
         return sum(_overlap_area(band_box, fb) for fb in conf_boxes)
 
     if req in SAFE_BANDS:
@@ -688,9 +1023,8 @@ def pick_safe_text_position(faces, requested="auto"):
         if not conf_boxes or ov < 12000:
             return req
 
-    order = ("top", "bottom", "middle")
-    best_pos = min(order, key=lambda p: (band_overlap(p), order.index(p)))
-    return best_pos
+    order = ("bottom", "top", "middle")
+    return min(order, key=lambda p: (band_overlap(p), order.index(p)))
 
 
 def select_best_candidate(
@@ -701,9 +1035,10 @@ def select_best_candidate(
     llm_client=None,
     tcfg=None,
     sheet_path=None,
+    layout=None,
     log=print,
 ):
-    """Pick the best candidate index + headline + safe text placement + accent color."""
+    """Pick the best candidate index + composition + focal_x + headline + safe text placement."""
     if not candidates:
         raise ValueError("No candidate frames to select from")
     tcfg = tcfg or DEFAULT_THUMBNAIL_CFG
@@ -713,9 +1048,11 @@ def select_best_candidate(
     best_idx = ranked[0]
     fallback_headline = derive_thumbnail_headline(title, hook, max_words=max_words)
     best_faces = candidates[best_idx].get("faces") or []
-    best_pos = pick_safe_text_position(best_faces, requested="auto")
+    best_comp = "auto"
+    best_focal_x = None
+    best_pos = "bottom" if candidates[best_idx].get("source") == "clean" else pick_safe_text_position(best_faces, requested="auto")
     accent = "yellow"
-    reason = "Selected top OpenCV/YuNet score"
+    reason = "Selected top OpenCV/YuNet frame"
 
     use_vision = bool(tcfg.get("use_vision", True))
     if use_vision and llm_client is not None and not getattr(llm_client, "mock", False) and len(candidates) >= 1:
@@ -725,25 +1062,34 @@ def select_best_candidate(
             build_contact_sheet(candidates, sheet_path)
             lines = []
             for idx, c in enumerate(candidates[:12]):
-                fcount = len([f for f in (c.get("faces") or []) if f[4] >= 0.65])
-                pk = " AUDIO_PEAK" if c.get("is_peak") else ""
-                bad = " DARK/FLAT" if c.get("is_bad") else ""
-                lines.append(
-                    f"[{idx}] t={c.get('t', 0):.1f}s score={c.get('heuristic_score', 0):.0f} "
-                    f"faces={fcount} sharp={c.get('sharpness', 0):.0f}{pk}{bad}"
-                )
+                hints = []
+                if c.get("faces") and any(f[4] >= 0.65 for f in c["faces"]):
+                    hints.append("face")
+                if c.get("is_peak"):
+                    hints.append("audio peak")
+                if c.get("is_bad"):
+                    hints.append("DARK/MENU")
+                hint_s = f" ({', '.join(hints)})" if hints else ""
+                lines.append(f"[{idx}] t={c.get('t', 0):.1f}s{hint_s}")
+
             prompt = (
-                f"Pick the single best YouTube Shorts thumbnail frame from this labeled contact sheet ([0]..[{len(candidates[:12]) - 1}]).\n"
+                f"You are a viral YouTube Shorts thumbnail art director. Pick the single best frame from this labeled contact sheet ([0]..[{len(candidates[:12]) - 1}]).\n"
                 f"Clip title: {title}\n"
                 f"Clip hook: {hook}\n"
-                f"Description: {(desc or '')[:220]}\n"
-                f"Frame metrics:\n" + "\n".join(lines) + "\n\n"
-                "Rules:\n"
-                "- Choose the frame with the clearest expressive face/reaction or most dramatic visual action (avoid dark, blurry, or menu frames).\n"
-                f"- headline: punchy 2-{max_words} word ALL-CAPS hook for the thumbnail (<= 24 chars, no hashtags, must match the clip).\n"
-                "- text_position: 'top', 'middle', or 'bottom' — pick the zone that does NOT cover the main face or focal subject.\n"
-                "- accent_color: 'yellow', 'white', 'red', or 'cyan' for the highlight word.\n"
-                'Reply with ONLY JSON: {"best_index":0,"headline":"TWO TO FOUR WORDS","text_position":"top","accent_color":"yellow","reason":"short reason"}'
+                f"Context: {(desc or '')[:220]}\n"
+                f"Frames:\n" + "\n".join(lines) + "\n\n"
+                "Selection rules:\n"
+                "- NEVER pick black screens, loading screens, pause menus, skill trees, text-only victory/death screens ('Success!', 'Continue?'), or blank stares.\n"
+                "- GAMEPLAY & VISUAL CLARITY BEAT AUDIO: Prefer a sharp, colorful gameplay frame with unmistakable game subjects/props (vehicles, obstacles, snow/candy props, desert action) + corner reaction over zoomed static talking heads or empty green grass/blurry trees — even if the zoomed/empty frame is tagged (audio peak).\n"
+                "- composition:\n"
+                "  * 'pip_card': full-screen vertical gameplay with a clean rounded reaction face card in the corner — PICK THIS whenever at least half the frame shows recognizable, colorful gameplay alongside a webcam (including a truck/scene on the left and webcam on the right).\n"
+                "  * 'hero_face': dramatic close-up reaction portrait — RESERVE THIS ONLY when the best frame is an unmistakable big emotional reaction (screaming, laughing, shocked) and the rest of the frame is mostly empty grass, sky, blurry trees, or wall.\n"
+                "  * 'full_scene': pure full-screen gameplay/action (when no face or reaction matters less than the action).\n"
+                "- focal_x: for 'pip_card'/'full_scene', integer 0..100 horizontal % strictly on the GAMEPLAY side away from any corner webcam or chat.\n"
+                "- headline: 2-3 punchy ALL-CAPS words (<= 20 chars, COMPLETE phrase — never cut off mid-phrase like 'IN A', no hashtags, no profanity).\n"
+                "- text_position: 'bottom' (preferred for pip_card/full_scene) or 'top'.\n"
+                "- accent_color: 'yellow', 'red', 'cyan', or 'white' for the punchline word.\n"
+                'Reply with ONLY JSON: {"best_index":0,"composition":"pip_card","focal_x":55,"headline":"NO REFUND","text_position":"bottom","accent_color":"red","reason":"short reason"}'
             )
 
             def _validate(obj):
@@ -752,19 +1098,32 @@ def select_best_candidate(
                 bi = int(obj["best_index"])
                 if not (0 <= bi < len(candidates[:12])):
                     raise ValueError(f"best_index {bi} out of range")
+                comp = str(obj.get("composition") or "auto").strip().lower()
+                if comp not in ("pip_card", "hero_face", "full_scene"):
+                    comp = "auto"
+                fx = int(obj.get("focal_x", 50))
+                fx = max(10, min(90, fx))
                 hl = _sanitize_headline(obj.get("headline"), max_words=max_words) or fallback_headline
-                tp = str(obj.get("text_position") or "auto").strip().lower()
-                if tp not in ("top", "middle", "bottom"):
-                    tp = "auto"
+                tp = str(obj.get("text_position") or "bottom").strip().lower()
+                if tp not in ("top", "bottom"):
+                    tp = "bottom"
                 ac = str(obj.get("accent_color") or "yellow").strip().lower()
                 if ac not in ACCENT_COLORS:
                     ac = "yellow"
                 rs = str(obj.get("reason") or "Selected by vision model")[:180]
-                return {"best_index": bi, "headline": hl, "text_position": tp, "accent_color": ac, "reason": rs}
+                return {
+                    "best_index": bi,
+                    "composition": comp,
+                    "focal_x": fx,
+                    "headline": hl,
+                    "text_position": tp,
+                    "accent_color": ac,
+                    "reason": rs,
+                }
 
             picked = llm_client.chat_json(
                 "pick_thumbnail",
-                "You are a YouTube Shorts thumbnail director. Answer only with JSON.",
+                "You are a viral YouTube Shorts thumbnail art director. Answer only with JSON.",
                 [{"type": "text", "text": prompt}, llmmod.image_part(sheet_path)],
                 _validate,
                 schema=THUMB_SCHEMA,
@@ -772,15 +1131,23 @@ def select_best_candidate(
                 reasoning_effort="none",
             )
             best_idx = picked["best_index"]
+            best_comp = picked["composition"]
+            best_focal_x = picked["focal_x"]
             fallback_headline = picked["headline"]
-            best_pos = pick_safe_text_position(candidates[best_idx].get("faces") or [], requested=picked["text_position"])
             accent = picked["accent_color"]
             reason = picked["reason"]
+            # Avoid letting an edge-case hero_face put bottom text over a chin if face is low
+            if candidates[best_idx].get("source") == "clean":
+                best_pos = picked["text_position"]
+            else:
+                best_pos = pick_safe_text_position(candidates[best_idx].get("faces") or [], requested=picked["text_position"])
         except Exception as ex:
             log(f"    thumbnail vision selection fallback ({ex}); using top OpenCV/YuNet candidate [{best_idx}]")
 
     return {
         "best_index": best_idx,
+        "composition": best_comp,
+        "focal_x": best_focal_x,
         "headline": fallback_headline,
         "text_position": best_pos,
         "accent_color": accent,
@@ -789,55 +1156,60 @@ def select_best_candidate(
 
 
 def _apply_color_pop(bgr, mode="edited"):
-    """Apply LAB CLAHE + HSV vibrance + contrast pop + subtle unsharp mask."""
+    """Apply clean LAB CLAHE + HSV vibrance + crisp unsharp mask while keeping blacks rich."""
     is_edited = (mode == "edited")
     lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
     l_ch, a_ch, b_ch = cv2.split(lab)
-    clahe = cv2.createCLAHE(clipLimit=1.8 if is_edited else 1.2, tileGridSize=(8, 8))
+    clahe = cv2.createCLAHE(clipLimit=1.5 if is_edited else 1.15, tileGridSize=(8, 8))
     l_eq = clahe.apply(l_ch)
-    blend = 0.45 if is_edited else 0.20
+    blend = 0.30 if is_edited else 0.15
     l_new = np.clip((1.0 - blend) * l_ch.astype(np.float32) + blend * l_eq.astype(np.float32), 0, 255).astype(np.uint8)
     popped = cv2.cvtColor(cv2.merge([l_new, a_ch, b_ch]), cv2.COLOR_LAB2BGR)
 
     hsv = cv2.cvtColor(popped, cv2.COLOR_BGR2HSV).astype(np.float32)
-    sat_gain = 1.14 if is_edited else 1.06
+    sat_gain = 1.16 if is_edited else 1.07
     hsv[:, :, 1] = np.clip(hsv[:, :, 1] * sat_gain, 0, 255)
     popped = cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2BGR)
 
     if is_edited:
-        popped = cv2.convertScaleAbs(popped, alpha=1.06, beta=2)
+        popped = cv2.convertScaleAbs(popped, alpha=1.05, beta=1)
 
     blur = cv2.GaussianBlur(popped, (0, 0), sigmaX=1.2)
-    amt = 0.35 if is_edited else 0.18
-    sharp = cv2.addWeighted(popped, 1.0 + amt, blur, -amt, 0)
-    return sharp
+    amt = 0.30 if is_edited else 0.15
+    return cv2.addWeighted(popped, 1.0 + amt, blur, -amt, 0)
 
 
-def _apply_vignette(bgr, band_pos="top"):
-    """Apply subtle radial vignette and local readability gradient behind the text band."""
+def _apply_vignette(bgr, band_pos="bottom"):
+    """Apply subtle corner vignette + smooth cinematic edge gradient behind text zone."""
     h, w = bgr.shape[:2]
     yy, xx = np.ogrid[:h, :w]
     nx = (xx - w / 2.0) / (w / 2.0)
     ny = (yy - h / 2.0) / (h / 2.0)
     r2 = np.clip(nx * nx + ny * ny, 0.0, 2.0)
-    radial = 1.0 - 0.18 * np.clip((r2 - 0.35) / 1.25, 0.0, 1.0)
+    radial = (1.0 - 0.12 * np.clip((r2 - 0.45) / 1.25, 0.0, 1.0)).astype(np.float32)
 
-    mask = radial.astype(np.float32)
-    if band_pos in SAFE_BANDS:
-        y0, y1, cy = SAFE_BANDS[band_pos]
-        half_span = max(140.0, (y1 - y0) * 0.95)
-        ys = np.arange(h, dtype=np.float32).reshape(h, 1)
-        band_dark = 0.45 * np.exp(-(((ys - float(cy)) / half_span) ** 2))
-        mask = mask * (1.0 - band_dark)
+    ys = np.arange(h, dtype=np.float32).reshape(h, 1)
+    edge_grad = np.zeros((h, 1), dtype=np.float32)
+    if band_pos == "bottom":
+        # Transparent above y=1120, smooth quadratic fade to 76% dark tint at bottom
+        t = np.clip((ys - 1120.0) / max(1.0, float(h - 1120)), 0.0, 1.0)
+        edge_grad = 0.76 * (t * t)
+    elif band_pos == "top":
+        t = np.clip((620.0 - ys) / 620.0, 0.0, 1.0)
+        edge_grad = 0.72 * (t * t)
+    elif band_pos == "middle":
+        edge_grad = 0.40 * np.exp(-(((ys - 930.0) / 240.0) ** 2))
 
-    out = np.clip(bgr.astype(np.float32) * mask[:, :, None], 0, 255).astype(np.uint8)
-    return out
+    mask = radial * (1.0 - edge_grad)
+    return np.clip(bgr.astype(np.float32) * mask[:, :, None], 0, 255).astype(np.uint8)
 
 
 def _wrap_headline_lines(headline):
-    """Split 1-5 word headline into 1 or 2 balanced lines for 1080px-wide Shorts safe zone."""
+    """Split 1-5 word headline into 1 or 2 balanced lines for massive Shorts display typography."""
     words = headline.split()
-    if len(words) <= 2 and len(headline) <= 13:
+    if len(words) <= 1:
+        return words
+    if len(words) == 2 and len(headline) <= 10:
         return [headline]
     if len(words) == 2:
         return [words[0], words[1]]
@@ -854,37 +1226,37 @@ def _wrap_headline_lines(headline):
 
 
 def _format_ass_headline(headline, accent_color="yellow"):
-    """Format headline with balanced 2-line wrap and accent color on impact/number word."""
+    """Format massive width-fitted 2-layer Anton headline (returns fg_ass, bg_shadow_ass, fsize)."""
     lines = _wrap_headline_lines(headline)
     acc_hex = ASS_COLORS.get(accent_color, ASS_COLORS["yellow"])
     all_words = headline.split()
-    target_idx = len(all_words) - 1
-    for i, w in enumerate(all_words):
-        if "$" in w or any(ch.isdigit() for ch in w):
-            target_idx = i
-            break
+    max_line_len = max((len(x) for x in lines), default=6)
+    fsize = max(135, min(235, int(890.0 / (max(4, max_line_len) * 0.43))))
 
-    word_cursor = 0
-    ass_lines = []
-    for line in lines:
-        parts = []
-        for w in line.split():
-            esc_w = R.esc(w)
-            if word_cursor == target_idx and len(all_words) >= 2:
-                parts.append(rf"{{\c{acc_hex}}}{esc_w}{{\c&H00FFFFFF&}}")
-            else:
-                parts.append(esc_w)
-            word_cursor += 1
-        ass_lines.append(" ".join(parts))
-
-    max_line_len = max(len(x) for x in lines)
-    if len(all_words) <= 2 and max_line_len <= 10:
-        fsize = 118
-    elif max_line_len > 14:
-        fsize = 90
+    # When 2 lines, highlight the entire second line (or impact/number word if single line)
+    fg_lines = []
+    bg_lines = []
+    if len(lines) == 2:
+        fg_lines.append(R.esc(lines[0]))
+        fg_lines.append(rf"{{\c{acc_hex}}}{R.esc(lines[1])}{{\c&H00FFFFFF&}}")
+        bg_lines = [R.esc(lines[0]), R.esc(lines[1])]
     else:
-        fsize = 104
-    return r"\N".join(ass_lines), fsize
+        target_idx = len(all_words) - 1
+        for i, w in enumerate(all_words):
+            if "$" in w or any(ch.isdigit() for ch in w):
+                target_idx = i
+                break
+        parts = []
+        for idx, w in enumerate(all_words):
+            ew = R.esc(w)
+            if idx == target_idx and len(all_words) >= 2:
+                parts.append(rf"{{\c{acc_hex}}}{ew}{{\c&H00FFFFFF&}}")
+            else:
+                parts.append(ew)
+        fg_lines.append(" ".join(parts))
+        bg_lines.append(" ".join(R.esc(w) for w in all_words))
+
+    return r"\N".join(fg_lines), r"\N".join(bg_lines), fsize
 
 
 def _ensure_jpeg_under_limit(path, max_bytes=1_800_000, start_quality=92):
@@ -907,7 +1279,7 @@ def render_thumbnail_image(
     out_path,
     mode="edited",
     headline="",
-    text_position="top",
+    text_position="bottom",
     accent_color="yellow",
     color_pop=True,
     vignette=True,
@@ -916,7 +1288,7 @@ def render_thumbnail_image(
     font_name="Anton",
     jpeg_quality=92,
 ):
-    """Render final 1080x1920 JPEG thumbnail from candidate frame."""
+    """Render final 1080x1920 JPEG thumbnail from a vertical candidate frame."""
     im = cv2.imread(candidate_path)
     if im is None:
         raise RuntimeError(f"Failed to read candidate frame: {candidate_path}")
@@ -926,7 +1298,7 @@ def render_thumbnail_image(
     if color_pop:
         im = _apply_color_pop(im, mode=mode)
 
-    pos = text_position if text_position in SAFE_BANDS else "top"
+    pos = text_position if text_position in SAFE_BANDS else "bottom"
     if mode == "edited" and vignette:
         im = _apply_vignette(im, band_pos=pos)
 
@@ -945,7 +1317,7 @@ def render_thumbnail_image(
     if not fonts_dir:
         fonts_dir = R.find_fonts_dir("auto", font_name)
 
-    ass_text, fsize = _format_ass_headline(clean_hl, accent_color=accent_color)
+    fg_text, bg_text, fsize = _format_ass_headline(clean_hl, accent_color=accent_color)
     anchor_y = SAFE_BANDS[pos][2]
     tmp_dir = tempfile.mkdtemp(prefix="thumb_render_")
     try:
@@ -961,11 +1333,13 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Thumb,{font_name},{fsize},&H00FFFFFF,&H00FFFFFF,&H00000000,&H90000000,-1,0,0,0,100,100,2,0,1,12,5,5,90,90,0,1
+Style: Shadow,{font_name},{fsize},&H00000000,&H00000000,&H00000000,&H00000000,-1,0,0,0,100,100,3,0,1,20,0,5,60,60,0,1
+Style: Thumb,{font_name},{fsize},&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,3,0,1,15,0,5,60,60,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
-Dialogue: 0,0:00:00.00,0:00:05.00,Thumb,,0,0,0,,{{\\pos(540,{anchor_y})}}{ass_text}
+Dialogue: 0,0:00:00.00,0:00:05.00,Shadow,,0,0,0,,{{\\pos(540,{anchor_y + 10})\\blur12\\1a&H90&\\3a&H55&}}{bg_text}
+Dialogue: 1,0:00:00.00,0:00:05.00,Thumb,,0,0,0,,{{\\pos(540,{anchor_y})}}{fg_text}
 """
         with open(ass_path, "w", encoding="utf-8") as f:
             f.write(ass_body)
@@ -985,6 +1359,34 @@ Dialogue: 0,0:00:00.00,0:00:05.00,Thumb,,0,0,0,,{{\\pos(540,{anchor_y})}}{ass_te
 
     _ensure_jpeg_under_limit(out_path, start_quality=int(jpeg_quality))
     return out_path
+
+
+def _detect_faces_bgr(img_bgr, yunet):
+    """Detect faces on an in-memory BGR image using YuNet; returns [[x, y, w, h, score], ...]."""
+    if img_bgr is None or not yunet or not os.path.exists(yunet):
+        return []
+    try:
+        h, w = img_bgr.shape[:2]
+        sw = 640 if w >= h else 540
+        sh = max(2, int(round(sw * h / float(w))))
+        det = cv2.FaceDetectorYN.create(yunet, "", (sw, sh), 0.6)
+        sm = cv2.resize(img_bgr, (sw, sh))
+        _, detected = det.detect(sm)
+        if detected is None or len(detected) == 0:
+            return []
+        sx, sy = w / float(sw), h / float(sh)
+        return [
+            [
+                int(round(f[0] * sx)),
+                int(round(f[1] * sy)),
+                int(round(f[2] * sx)),
+                int(round(f[3] * sy)),
+                round(float(f[4]), 3),
+            ]
+            for f in detected
+        ]
+    except Exception:
+        return []
 
 
 def generate_clip_thumbnail(
@@ -1054,10 +1456,14 @@ def generate_clip_thumbnail(
         if not (0 <= idx < len(candidates)):
             raise ValueError(f"candidate_idx {idx} out of range (0..{len(candidates) - 1})")
         cand = candidates[idx]
+        comp = str(ov.get("composition") or "auto").strip().lower()
+        if comp not in COMPOSITIONS:
+            comp = "auto"
+        focal_x = int(ov["focal_x"]) if ov.get("focal_x") is not None else None
         raw_hl = ov.get("headline")
         headline = _sanitize_headline(raw_hl, max_words=tcfg["text_max_words"]) if raw_hl is not None else derive_thumbnail_headline(title, hook, max_words=tcfg["text_max_words"])
-        req_pos = ov.get("text_position") or "auto"
-        pos = pick_safe_text_position(cand.get("faces") or [], requested=req_pos)
+        req_pos = ov.get("text_position") or ("bottom" if source_kind == "clean" else "auto")
+        pos = req_pos if (source_kind == "clean" and req_pos in SAFE_BANDS) else pick_safe_text_position(cand.get("faces") or [], requested=req_pos)
         accent = str(ov.get("accent_color") or "yellow").strip().lower()
         if accent not in ACCENT_COLORS:
             accent = "yellow"
@@ -1071,38 +1477,68 @@ def generate_clip_thumbnail(
             llm_client=llm_client,
             tcfg={**tcfg, "use_vision": use_vision},
             sheet_path=os.path.join(cand_dir, "sheet.jpg"),
+            layout=layout,
             log=log,
         )
         idx = sel["best_index"]
         cand = candidates[idx]
+        comp = str(ov.get("composition") or sel.get("composition") or "auto").strip().lower()
+        if comp not in COMPOSITIONS:
+            comp = "auto"
+        focal_x = int(ov["focal_x"]) if ov.get("focal_x") is not None else sel.get("focal_x")
         headline = _sanitize_headline(ov["headline"], max_words=tcfg["text_max_words"]) if ov.get("headline") else sel["headline"]
-        pos = pick_safe_text_position(cand.get("faces") or [], requested=ov["text_position"]) if ov.get("text_position") else sel["text_position"]
+        req_pos = ov.get("text_position") or sel["text_position"]
+        pos = req_pos if (source_kind == "clean" and req_pos in SAFE_BANDS) else pick_safe_text_position(cand.get("faces") or [], requested=req_pos)
         accent = ov["accent_color"] if ov.get("accent_color") in ACCENT_COLORS else sel["accent_color"]
         reason = sel["reason"]
 
-    if mode == "best_frame" or not text_overlay:
-        final_hl = ""
-    else:
-        final_hl = headline
+    final_hl = "" if (mode == "best_frame" or not text_overlay) else headline
 
-    render_thumbnail_image(
-        candidate_path=cand["path"],
-        out_path=out_path,
-        mode=mode,
-        headline=final_hl,
-        text_position=pos,
-        accent_color=accent,
-        color_pop=color_pop,
-        vignette=vignette,
-        text_overlay=text_overlay,
-        fonts_dir=fonts_dir,
-        font_name=cfg.get("font_name", "Anton"),
-        jpeg_quality=tcfg["jpeg_quality"],
-    )
+    # Compose clean 1080x1920 image from raw 16:9 frame when available
+    render_src = cand["path"]
+    tmp_comp_dir = None
+    try:
+        if source_kind == "clean" and cand.get("raw_path") and os.path.exists(cand["raw_path"]):
+            raw_im = cv2.imread(cand["raw_path"])
+            if raw_im is not None:
+                vert = compose_vertical_frame(
+                    raw_im,
+                    faces=cand.get("faces"),
+                    composition=comp,
+                    focal_x=focal_x,
+                    layout=layout,
+                )
+                if final_hl and not ov.get("text_position"):
+                    comp_faces = _detect_faces_bgr(vert, yunet)
+                    if comp_faces:
+                        pos = pick_safe_text_position(comp_faces, requested=pos)
+                tmp_comp_dir = tempfile.mkdtemp(prefix="thumb_comp_")
+                render_src = os.path.join(tmp_comp_dir, "composed.png")
+                cv2.imwrite(render_src, vert)
+
+        render_thumbnail_image(
+            candidate_path=render_src,
+            out_path=out_path,
+            mode=mode,
+            headline=final_hl,
+            text_position=pos,
+            accent_color=accent,
+            color_pop=color_pop,
+            vignette=vignette,
+            text_overlay=text_overlay,
+            fonts_dir=fonts_dir,
+            font_name=cfg.get("font_name", "Anton"),
+            jpeg_quality=tcfg["jpeg_quality"],
+        )
+    finally:
+        if tmp_comp_dir:
+            shutil.rmtree(tmp_comp_dir, ignore_errors=True)
 
     return {
         "out": out_path,
         "mode": mode,
+        "composition": comp,
+        "focal_x": focal_x,
         "source": source_kind,
         "selected_idx": idx,
         "t": cand.get("t"),
@@ -1270,6 +1706,8 @@ def generate_for_queue_item(
         item["thumb_fallback_path"] = fb_thumb
     item["thumbnail"] = {
         "mode": meta["mode"],
+        "composition": meta.get("composition"),
+        "focal_x": meta.get("focal_x"),
         "source": meta["source"],
         "selected_idx": meta["selected_idx"],
         "t": meta["t"],

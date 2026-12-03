@@ -2590,7 +2590,7 @@ def st_thumbnail(ctx):
             p["thumbnail"] = meta
             ctx.log(
                 f"    saved {os.path.basename(out_jpg)} [cand {meta['selected_idx']} @ {meta['t']:.1f}s, "
-                f"src={meta['source']}, pos={meta['text_position']}, {meta['file_size'] // 1024} KB]"
+                f"comp={meta.get('composition')}, src={meta['source']}, pos={meta['text_position']}, {meta['file_size'] // 1024} KB]"
                 + (f" text={meta['headline']!r}" if meta.get("headline") else "")
             )
             if ctx.args.cmd == "thumbnail":
@@ -2607,7 +2607,7 @@ def st_thumbnail(ctx):
                             hit["thumb_fallback_path"] = out_jpg
                             hit["thumbnail"] = {
                                 k: v for k, v in meta.items()
-                                if k in ("mode", "source", "selected_idx", "t", "headline", "text_position", "accent_color", "reason", "file_size", "updated_at")
+                                if k in ("mode", "composition", "focal_x", "source", "selected_idx", "t", "headline", "text_position", "accent_color", "reason", "file_size", "updated_at")
                             }
                             q_dirty = True
         except Exception as e:
@@ -2802,6 +2802,7 @@ def st_upload(ctx):
         only_filter=only_filter,
         max_count=getattr(ctx.args, "max_uploads", None),
         privacy_override=getattr(ctx.args, "privacy", None),
+        category_override=getattr(ctx.args, "category", None),
         schedule_hours_override=getattr(ctx.args, "schedule_hours", None),
         order_override=getattr(ctx.args, "queue_order", None),
         dry_run=dry_run,
@@ -3006,6 +3007,7 @@ def build_parser():
     ap.add_argument("--upload", action="store_true", help="upload finished clips to YouTube Shorts during `all` (even if youtube.enabled is false)")
     ap.add_argument("--no-upload", action="store_true", help="skip YouTube upload during `all` (even if youtube.enabled is true)")
     ap.add_argument("--privacy", choices=list(YT.PRIVACY_MODES), default=None, help="override YouTube upload privacy status (private|unlisted|public)")
+    ap.add_argument("--category", default=None, help="override YouTube category ('auto' for AI per video or numeric YouTube category ID)")
     ap.add_argument("--schedule-hours", type=float, default=None, help="override YouTube publishAt spacing in hours (0 = immediate)")
     ap.add_argument("--max-uploads", type=int, default=None, help="cap uploads in this batch (defaults to remaining daily quota / max_uploads_per_run)")
     ap.add_argument("--queue-order", choices=list(YT.QUEUE_ORDERS), default=None, help="queue batch ordering: round_robin or fifo")
@@ -3151,6 +3153,7 @@ def main():
                 only_filter=only,
                 max_count=a.max_uploads,
                 privacy_override=a.privacy,
+                category_override=a.category,
                 schedule_hours_override=a.schedule_hours,
                 order_override=a.queue_order,
                 dry_run=a.upload_dry_run,
@@ -3272,11 +3275,12 @@ def main():
                         if ctx.run["stages"].get(s) == "done" and not a.force:
                             continue
                         if s == "upload":
-                            want_upload = (bool((ctx.cfg.get("youtube") or {}).get("enabled")) or a.upload) and not a.no_upload
+                            yt_enabled = YT.resolve_youtube_cfg(ctx.cfg, ctx.root)["enabled"]
+                            want_upload = (yt_enabled or a.upload) and not a.no_upload
                             if a.mock_llm and not a.upload_dry_run:
                                 want_upload = False
                             if not want_upload:
-                                ctx.log("== upload skipped (youtube.enabled is false; enable in config.json or pass --upload)")
+                                ctx.log("== upload skipped (youtube.enabled is false or --no-upload was passed)")
                                 continue
                         run_stage(ctx, s)
                     break

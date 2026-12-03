@@ -41,16 +41,45 @@ YT_THUMBNAILS_SET_URL = "https://www.googleapis.com/upload/youtube/v3/thumbnails
 PRIVACY_MODES = ("private", "unlisted", "public")
 QUEUE_ORDERS = ("round_robin", "fifo")
 
+YOUTUBE_CATEGORIES = {
+    "1": "Film & Animation",
+    "2": "Autos & Vehicles",
+    "10": "Music",
+    "15": "Pets & Animals",
+    "17": "Sports",
+    "19": "Travel & Events",
+    "20": "Gaming",
+    "22": "People & Blogs",
+    "23": "Comedy",
+    "24": "Entertainment",
+    "25": "News & Politics",
+    "26": "Howto & Style",
+    "27": "Education",
+    "28": "Science & Technology",
+    "29": "Nonprofits & Activism",
+}
+DEFAULT_FALLBACK_CATEGORY_ID = "24"
+
+CATEGORY_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "category_id": {"type": "string", "enum": list(YOUTUBE_CATEGORIES.keys())},
+        "reason": {"type": "string"},
+    },
+    "required": ["category_id", "reason"],
+    "additionalProperties": False,
+}
+
 DEFAULT_MAX_UPLOADS_PER_RUN = 6
 DEFAULT_DAILY_UPLOAD_LIMIT = 100
 
 DEFAULT_YOUTUBE_CFG = {
-    "enabled": False,
+    "enabled": True,
     "client_secrets_path": "state/youtube_client_secret.json",
     "token_path": "state/youtube_token.json",
     "queue_path": "state/upload_queue.json",
     "privacy_status": "private",
-    "category_id": "20",
+    "category_id": "auto",
     "made_for_kids": False,
     "append_shorts_hashtag": True,
     "include_source_credit": False,
@@ -116,6 +145,16 @@ def _resolve_path(raw_path, base_dir):
     return os.path.abspath(expanded)
 
 
+def category_name(cat_id):
+    """Return human-readable YouTube category name for a numeric category ID, or ''."""
+    return YOUTUBE_CATEGORIES.get(str(cat_id or "").strip(), "")
+
+
+def is_valid_category_id(cat_id):
+    """Return True if cat_id is one of the assignable YouTube category IDs."""
+    return str(cat_id or "").strip() in YOUTUBE_CATEGORIES
+
+
 def resolve_youtube_cfg(cfg, work_root):
     """Merge DEFAULT_YOUTUBE_CFG with cfg['youtube'] and resolve credential paths."""
     raw = cfg.get("youtube") if isinstance(cfg, dict) and isinstance(cfg.get("youtube"), dict) else {}
@@ -124,10 +163,16 @@ def resolve_youtube_cfg(cfg, work_root):
         if not k.startswith("_") and v is not None:
             merged[k] = v
 
-    merged["enabled"] = bool(merged.get("enabled", False))
+    merged["enabled"] = bool(merged.get("enabled", True))
     priv = str(merged.get("privacy_status") or "private").strip().lower()
     merged["privacy_status"] = priv if priv in PRIVACY_MODES else "private"
-    merged["category_id"] = str(merged.get("category_id") or "20").strip() or "20"
+    raw_cat = str(merged.get("category_id") or "auto").strip().lower()
+    if raw_cat == "auto":
+        merged["category_id"] = "auto"
+    elif raw_cat.isdigit():
+        merged["category_id"] = raw_cat
+    else:
+        merged["category_id"] = "auto"
     merged["made_for_kids"] = bool(merged.get("made_for_kids", False))
     merged["append_shorts_hashtag"] = bool(merged.get("append_shorts_hashtag", True))
     merged["include_source_credit"] = bool(merged.get("include_source_credit", False))
@@ -852,7 +897,259 @@ def _truncate_clean(text, limit):
     return cut if len(cut) >= limit // 2 else s[:limit].strip()
 
 
-def build_video_metadata(pick, yt_cfg, vod_info=None, publish_at=None, privacy_override=None):
+_HEURISTIC_CATEGORY_PATTERNS = (
+    ("2", (
+        "car", "cars", "supercar", "hypercar", "truck", "trucks", "corvette", "koenigsegg",
+        "regera", "lamborghini", "ferrari", "porsche", "bugatti", "bmw", "mercedes", "mustang",
+        "camaro", "tesla", "cybertruck", "motorcycle", "drift", "drifting", "dyno", "horsepower",
+        "exhaust", "turbo", "engine", "durability test", "crash test", "offroad", "off-road",
+        "drag race", "racecar", "f1", "nascar", "motorsport", "automotive", "vehicle", "suv",
+    )),
+    ("20", (
+        "gaming", "gamer", "gameplay", "esports", "gta", "gta6", "gtavi", "gta5", "gtav",
+        "minecraft", "fortnite", "valorant", "roblox", "cod", "warzone", "apex", "overwatch",
+        "league of legends", "dota", "csgo", "cs2", "elden ring", "twitch", "speedrun",
+        "boss fight", "xbox", "playstation", "ps5", "nintendo", "steam", "arc raiders",
+        "tarkov", "fps", "mmorpg", "rpg", "npc",
+    )),
+    ("17", (
+        "sport", "sports", "nba", "nfl", "mlb", "nhl", "ufc", "mma", "boxing", "soccer",
+        "football", "basketball", "baseball", "hockey", "tennis", "golf", "wrestling",
+        "olympics", "athlete", "touchdown", "dunk", "goal", "knockout", "championship",
+        "workout", "gym", "marathon",
+    )),
+    ("10", (
+        "music", "song", "songs", "album", "concert", "festival", "dj", "rap", "rapper",
+        "hiphop", "hip-hop", "singer", "singing", "guitar", "piano", "drums", "beat",
+        "remix", "freestyle", "lyrics", "spotify", "band", "tour",
+    )),
+    ("15", (
+        "pet", "pets", "animal", "animals", "dog", "dogs", "puppy", "cat", "cats",
+        "kitten", "wildlife", "zoo", "horse", "bird", "fish", "aquarium",
+    )),
+    ("28", (
+        "tech", "technology", "science", "ai", "artificial intelligence", "llm", "robot",
+        "robotics", "rocket", "spacex", "nasa", "physics", "chemistry", "biology",
+        "coding", "programming", "software", "hardware", "iphone", "android", "gpu", "cpu",
+        "computer", "engineering", "experiment", "gadget",
+    )),
+    ("26", (
+        "howto", "how to", "tutorial", "diy", "recipe", "cooking", "baking", "makeup",
+        "fashion", "skincare", "hairstyle", "style", "outfit", "craft", "woodworking",
+        "repair", "guide", "lifehack",
+    )),
+    ("27", (
+        "education", "educational", "lesson", "lecture", "explained", "explain", "history",
+        "documentary", "math", "science class", "university", "learn", "learning", "study",
+    )),
+    ("25", (
+        "news", "politics", "political", "election", "president", "congress", "government",
+        "breaking news", "journalist", "economy", "stock market", "geopolitics", "court",
+    )),
+    ("1", (
+        "film", "movie", "movies", "cinema", "anime", "animation", "animated", "cartoon",
+        "trailer", "short film", "cgi", "vfx", "pixar", "disney",
+    )),
+    ("19", (
+        "travel", "vacation", "trip", "flight", "airport", "hotel", "resort", "city",
+        "country", "island", "hiking", "camping", "road trip", "vlog", "tourist",
+    )),
+    ("23", (
+        "comedy", "standup", "stand-up", "comedian", "skit", "parody", "satire", "prank",
+        "pranks", "roast", "joke", "jokes",
+    )),
+    ("29", (
+        "nonprofit", "charity", "activism", "donate", "donation", "fundraiser", "volunteer",
+        "humanitarian",
+    )),
+)
+
+_CATEGORY_NAME_TO_ID = {name.lower(): cid for cid, name in YOUTUBE_CATEGORIES.items()}
+
+
+def heuristic_video_category(item, fallback_category_id=DEFAULT_FALLBACK_CATEGORY_ID):
+    """Deterministically infer a valid YouTube category ID from clip metadata text."""
+    fb_id = str(fallback_category_id or DEFAULT_FALLBACK_CATEGORY_ID).strip()
+    if not is_valid_category_id(fb_id):
+        fb_id = DEFAULT_FALLBACK_CATEGORY_ID
+
+    if not isinstance(item, dict):
+        return {
+            "category_id": fb_id,
+            "category_name": category_name(fb_id),
+            "source": "heuristic",
+            "reason": "Default category (no clip metadata)",
+        }
+
+    parts = [
+        item.get("title_note"),
+        item.get("title"),
+        item.get("hook"),
+        item.get("desc"),
+        item.get("story"),
+        item.get("why"),
+        item.get("topic"),
+        item.get("vod_title"),
+        item.get("vod_channel"),
+        item.get("creator"),
+    ]
+    tags = item.get("tags") or []
+    if isinstance(tags, (list, tuple)):
+        parts.extend(str(t).lstrip("#") for t in tags)
+    elif tags:
+        parts.append(str(tags))
+
+    blob = " ".join(str(p) for p in parts if p).lower()
+    blob_norm = re.sub(r"[^a-z0-9]+", " ", blob).strip()
+
+    best_id = None
+    best_hits = 0
+    best_terms = []
+    if blob_norm:
+        for cid, keywords in _HEURISTIC_CATEGORY_PATTERNS:
+            hits = []
+            for kw in keywords:
+                if re.search(rf"(?<![a-z0-9]){re.escape(kw)}(?![a-z0-9])", blob_norm):
+                    hits.append(kw)
+            if len(hits) > best_hits:
+                best_hits = len(hits)
+                best_id = cid
+                best_terms = hits
+
+    if best_id and best_hits > 0:
+        sample = ", ".join(best_terms[:3])
+        return {
+            "category_id": best_id,
+            "category_name": category_name(best_id),
+            "source": "heuristic",
+            "reason": f"Matched keywords: {sample}",
+        }
+
+    return {
+        "category_id": fb_id,
+        "category_name": category_name(fb_id),
+        "source": "heuristic",
+        "reason": "No domain-specific match; using default Entertainment category",
+    }
+
+
+def _validate_category_reply(obj):
+    if not isinstance(obj, dict):
+        raise ValueError("expected a JSON object")
+    raw = obj.get("category_id")
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        cid = str(raw)
+    else:
+        s = str(raw or "").strip()
+        if s.lower() in _CATEGORY_NAME_TO_ID:
+            cid = _CATEGORY_NAME_TO_ID[s.lower()]
+        else:
+            m = re.match(r"^(\d+)", s)
+            cid = m.group(1) if m else s
+    if not is_valid_category_id(cid):
+        raise ValueError(f"category_id must be one of {list(YOUTUBE_CATEGORIES.keys())}, got {raw!r}")
+    reason = re.sub(r"\s+", " ", str(obj.get("reason") or "")).strip()[:160]
+    return {"category_id": cid, "reason": reason}
+
+
+def classify_video_category(
+    item,
+    cfg=None,
+    llm_client=None,
+    image_path=None,
+    fallback_category_id=DEFAULT_FALLBACK_CATEGORY_ID,
+    log=None,
+):
+    """Classify a clip's YouTube category via AI (with optional frame) and heuristic fallback."""
+    fb = heuristic_video_category(item, fallback_category_id=fallback_category_id)
+    src = item if isinstance(item, dict) else {}
+
+    active_client = llm_client
+    if active_client is None:
+        llm_cfg = cfg.get("llm") if isinstance(cfg, dict) and isinstance(cfg.get("llm"), dict) else None
+        if not llm_cfg or not llm_cfg.get("base_url") or not llm_cfg.get("model"):
+            return fb
+        try:
+            import llm as llmmod
+            ok, msg, _ = llmmod.check_server(llm_cfg)
+            if not ok:
+                if log:
+                    log(f"    category classifier: LLM unavailable ({msg}); using heuristic ({fb['category_id']} {fb['category_name']})")
+                return fb
+            active_client = llmmod.LLM(llm_cfg, log=log or (lambda *a: None))
+        except Exception as e:
+            if log:
+                log(f"    category classifier: LLM check failed ({e}); using heuristic ({fb['category_id']} {fb['category_name']})")
+            return fb
+
+    cat_lines = "\n".join(f"  {cid}: {name}" for cid, name in YOUTUBE_CATEGORIES.items())
+    tags_val = src.get("tags") or []
+    tags_str = " ".join(str(t) for t in tags_val) if isinstance(tags_val, (list, tuple)) else str(tags_val)
+    evidence_lines = [
+        f"Title: {src.get('title_note') or src.get('title') or '(none)'}",
+        f"On-screen hook: {src.get('hook') or '(none)'}",
+        f"Description: {src.get('desc') or '(none)'}",
+        f"Story/Why: {src.get('story') or src.get('why') or '(none)'}",
+        f"Hashtags: {tags_str or '(none)'}",
+        f"Inferred topic: {src.get('topic') or '(none)'}",
+        f"Source video title: {src.get('vod_title') or '(none)'}",
+        f"Source channel/creator: {src.get('vod_channel') or src.get('creator') or '(none)'}",
+    ]
+    if src.get("transcript"):
+        evidence_lines.append(f"Transcript excerpt: {str(src['transcript'])[:600]}")
+
+    has_image = bool(image_path and os.path.isfile(image_path))
+    img_note = " A frame from the video is attached to help identify what is shown on screen." if has_image else ""
+    prompt = (
+        "Choose the single best YouTube Data API video category for this vertical Short based on its actual contents."
+        f"{img_note}\n\n"
+        "Valid YouTube categories:\n"
+        f"{cat_lines}\n\n"
+        "Guidelines:\n"
+        "- Prefer the most specific accurate category: cars/supercars/durability tests/trucks -> 2 (Autos & Vehicles), "
+        "video game footage/playthroughs -> 20 (Gaming), sports/MMA/basketball -> 17 (Sports), "
+        "songs/concerts/music -> 10 (Music), pets/animals -> 15 (Pets & Animals), "
+        "tech/AI/science/engineering -> 28 (Science & Technology), tutorials/cooking/DIY -> 26 (Howto & Style), "
+        "stand-up/skits/pranks -> 23 (Comedy), general IRL stunts/reactions/streamer moments -> 24 (Entertainment).\n"
+        "- Do not pick 20 (Gaming) unless the clip is actually about video games.\n\n"
+        "Clip evidence:\n"
+        + "\n".join(evidence_lines)
+        + '\n\nReply with ONLY JSON: {"category_id":"2","reason":"short explanation"}'
+    )
+
+    user_parts = prompt
+    if has_image:
+        try:
+            import llm as llmmod
+            user_parts = [{"type": "text", "text": prompt}, llmmod.image_part(image_path)]
+        except Exception:
+            user_parts = prompt
+
+    try:
+        got = active_client.chat_json(
+            "categorize_video",
+            "You classify YouTube Shorts into the single best YouTube category ID. Answer only with JSON.",
+            user_parts,
+            _validate_category_reply,
+            schema=CATEGORY_SCHEMA,
+            mock_fn=lambda: {"category_id": fb["category_id"], "reason": fb["reason"]},
+            max_tokens=300,
+            reasoning_effort="none",
+        )
+        cid = got["category_id"]
+        return {
+            "category_id": cid,
+            "category_name": category_name(cid),
+            "source": "llm",
+            "reason": got.get("reason") or "Classified by AI",
+        }
+    except Exception as e:
+        if log:
+            log(f"    category classifier: AI failed ({e}); using heuristic ({fb['category_id']} {fb['category_name']})")
+        return fb
+
+
+def build_video_metadata(pick, yt_cfg, vod_info=None, publish_at=None, privacy_override=None, category_override=None):
     """Build YouTube Data API v3 videos.insert JSON body from a pipeline pick."""
     raw_title = pick.get("title_note") or pick.get("title") or "Short Clip"
     title = re.sub(r"\s+", " ", _sanitize_text(raw_title)).strip()
@@ -918,11 +1215,23 @@ def build_video_metadata(pick, yt_cfg, vod_info=None, publish_at=None, privacy_o
     if publish_at:
         status_obj["publishAt"] = publish_at
 
+    raw_cat_ov = str(category_override or "").strip()
+    raw_pick_cat = str(pick.get("category_id") or "").strip()
+    raw_cfg_cat = str(yt_cfg.get("category_id") or "").strip()
+    if raw_cat_ov.isdigit():
+        cat_id = raw_cat_ov
+    elif raw_pick_cat.isdigit():
+        cat_id = raw_pick_cat
+    elif raw_cfg_cat.isdigit():
+        cat_id = raw_cfg_cat
+    else:
+        cat_id = heuristic_video_category(pick)["category_id"]
+
     snippet_obj = {
         "title": title,
         "description": description,
         "tags": api_tags,
-        "categoryId": str(yt_cfg.get("category_id") or "20"),
+        "categoryId": cat_id,
     }
     lang = str(yt_cfg.get("default_language") or "").strip()
     if lang:
@@ -1113,12 +1422,15 @@ def upload_video(
 
     st = data.get("status") or {}
     snip = data.get("snippet") or {}
+    cat_id = str(snip.get("categoryId") or metadata_body["snippet"]["categoryId"])
     result = {
         "video_id": vid,
         "url": f"https://youtube.com/shorts/{vid}",
         "studio_url": f"https://studio.youtube.com/video/{vid}/edit",
         "title": snip.get("title") or metadata_body["snippet"]["title"],
         "privacy_status": st.get("privacyStatus") or metadata_body["status"]["privacyStatus"],
+        "category_id": cat_id,
+        "category_name": category_name(cat_id),
         "publish_at": st.get("publishAt") or metadata_body["status"].get("publishAt"),
         "uploaded_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
