@@ -343,6 +343,149 @@ class ThumbnailCoreTest(unittest.TestCase):
         white_truck_pixels = np.sum((vert[900:1500, :600, 0] > 220) & (vert[900:1500, :600, 2] > 220))
         self.assertGreater(int(white_truck_pixels), 50000)
 
+    def test_detect_source_text_and_blur_scoring(self):
+        H, W = 720, 1280
+        clean = np.zeros((H, W, 3), dtype=np.uint8)
+        clean[:, :] = (40, 110, 60)
+        for x in range(80, 1200, 90):
+            cv2.rectangle(clean, (x, 120), (x + 40, 560), (200, 180, 40), -1)
+        for y in range(60, 520, 28):
+            cv2.line(clean, (60, y), (1220, y + 8), (240, 240, 240), 3)
+        cv2.circle(clean, (640, 280), 120, (50, 70, 220), -1)
+
+        captioned = clean.copy()
+        for dx, dy in ((-4, -4), (4, -4), (-4, 4), (4, 4), (0, 5)):
+            cv2.putText(captioned, "STOP THE CAR NOW", (140 + dx, 650 + dy), cv2.FONT_HERSHEY_DUPLEX, 2.4, (0, 0, 0), 8, cv2.LINE_AA)
+        cv2.putText(captioned, "STOP THE CAR NOW", (140, 650), cv2.FONT_HERSHEY_DUPLEX, 2.4, (255, 255, 255), 6, cv2.LINE_AA)
+
+        blurry = cv2.GaussianBlur(clean, (45, 45), 16)
+
+        self.assertEqual(TH.detect_source_text(clean), (None, 0))
+        zone, cnt = TH.detect_source_text(captioned)
+        self.assertEqual(zone, "bottom")
+        self.assertGreaterEqual(cnt, 5)
+
+        p_clean = os.path.join(self.root, "c_clean.jpg")
+        p_cap = os.path.join(self.root, "c_cap.jpg")
+        p_blur = os.path.join(self.root, "c_blur.jpg")
+        cv2.imwrite(p_clean, clean)
+        cv2.imwrite(p_cap, captioned)
+        cv2.imwrite(p_blur, blurry)
+
+        cands = [
+            {"idx": 0, "t": 1.0, "path": p_cap, "raw_path": p_cap},
+            {"idx": 1, "t": 2.0, "path": p_blur, "raw_path": p_blur},
+            {"idx": 2, "t": 3.0, "path": p_clean, "raw_path": p_clean},
+        ]
+        TH.score_candidate_frames(cands, yunet=None, audio_peak_t=None)
+        self.assertTrue(cands[0]["has_source_text"])
+        self.assertEqual(cands[0]["source_text_zone"], "bottom")
+        self.assertTrue(cands[1]["is_blurry"])
+        self.assertFalse(cands[2]["has_source_text"])
+        self.assertFalse(cands[2]["is_blurry"])
+        self.assertGreater(cands[2]["heuristic_score"], cands[0]["heuristic_score"])
+        self.assertGreater(cands[2]["heuristic_score"], cands[1]["heuristic_score"])
+
+    def test_compose_vertical_frame_full_scene_face_safe_clamping(self):
+        H, W = 1080, 1920
+        raw = np.zeros((H, W, 3), dtype=np.uint8)
+        raw[:, :] = (60, 120, 40)
+        # Distinct magenta face block at x=1120..1260 (center ~62%), while focal_x=40 would stop at x=1072
+        raw[240:420, 1120:1260] = (230, 40, 230)
+        face = [1120.0, 240.0, 140.0, 180.0, 0.94]
+
+        vert = TH.compose_vertical_frame(raw, faces=[face], composition="full_scene", focal_x=40, layout=None)
+        self.assertEqual(vert.shape[:2], (TH.OUT_H, TH.OUT_W))
+        face_px = np.sum((vert[:, :, 0] > 180) & (vert[:, :, 2] > 180) & (vert[:, :, 1] < 80))
+        self.assertGreater(int(face_px), 40000)
+
+    def test_pick_safe_text_position_avoids_source_text_zone(self):
+        self.assertEqual(TH.pick_safe_text_position([], requested="bottom", avoid_zone="bottom"), "top")
+        self.assertEqual(TH.pick_safe_text_position([], requested="auto", avoid_zone="bottom"), "top")
+        self.assertEqual(TH.pick_safe_text_position([], requested="top", avoid_zone="top"), "bottom")
+
+    def test_generate_clip_thumbnail_qa_retry_repicks_frame(self):
+        cand_dir = os.path.join(self.root, "cands")
+        os.makedirs(cand_dir, exist_ok=True)
+        out_jpg = os.path.join(self.root, "out.jpg")
+        video_path = os.path.join(self.root, "clip.mp4")
+        with open(video_path, "wb") as f:
+            f.write(b"MP4")
+
+        img0 = np.full((TH.OUT_H, TH.OUT_W, 3), (30, 50, 140), dtype=np.uint8)
+        img1 = np.full((TH.OUT_H, TH.OUT_W, 3), (40, 130, 80), dtype=np.uint8)
+        p0 = os.path.join(cand_dir, "cand_0.jpg")
+        p1 = os.path.join(cand_dir, "cand_1.jpg")
+        cv2.imwrite(p0, img0)
+        cv2.imwrite(p1, img1)
+
+        cands = [
+            {"idx": 0, "t": 2.0, "path": p0, "source": "mp4", "faces": [], "heuristic_score": 40.0, "has_source_text": True, "source_text_zone": "bottom"},
+            {"idx": 1, "t": 6.0, "path": p1, "source": "mp4", "faces": [], "heuristic_score": 80.0, "has_source_text": False, "source_text_zone": None},
+        ]
+
+        class _MockThumbLLM:
+            mock = False
+
+            def __init__(self):
+                self.pick_calls = 0
+                self.qa_calls = 0
+
+            def chat_json(self, task, system, user_parts, validate, schema=None, max_tokens=None, reasoning_effort=None):
+                if task == "pick_thumbnail":
+                    self.pick_calls += 1
+                    if self.pick_calls == 1:
+                        return validate({
+                            "best_index": 0,
+                            "composition": "full_scene",
+                            "focal_x": 50,
+                            "headline": "BAD PICK",
+                            "text_position": "bottom",
+                            "accent_color": "yellow",
+                            "reason": "First try",
+                        })
+                    # Confirm retrying with 0 rejected raises if 0 is passed
+                    try:
+                        validate({"best_index": 0, "composition": "full_scene", "focal_x": 50, "headline": "NO", "text_position": "bottom", "accent_color": "yellow", "reason": "dup"})
+                        raise AssertionError("expected validate to reject excluded index 0")
+                    except ValueError:
+                        pass
+                    return validate({
+                        "best_index": 1,
+                        "composition": "full_scene",
+                        "focal_x": 50,
+                        "headline": "CLEAN PICK",
+                        "text_position": "bottom",
+                        "accent_color": "yellow",
+                        "reason": "Clean second pick",
+                    })
+                if task == "qa_thumbnail":
+                    self.qa_calls += 1
+                    return validate({
+                        "pass": False,
+                        "defect": "double_text",
+                        "fix": "repick_frame",
+                        "reason": "Double text detected on frame 0",
+                    })
+                raise AssertionError(f"unexpected task {task}")
+
+        llm = _MockThumbLLM()
+        with mock.patch.object(TH, "extract_candidate_frames", return_value=(cands, "mp4", None)):
+            meta = TH.generate_clip_thumbnail(
+                out_path=out_jpg,
+                cand_dir=cand_dir,
+                video_path=video_path,
+                title="Test Clip",
+                cfg={"thumbnail": {"mode": "edited", "use_vision": True, "text_overlay": False}},
+                llm_client=llm,
+                log=lambda *a: None,
+            )
+
+        self.assertEqual(llm.pick_calls, 2)
+        self.assertEqual(llm.qa_calls, 1)
+        self.assertEqual(meta["selected_idx"], 1)
+        self.assertTrue(os.path.isfile(out_jpg))
+
 
 class YouTubeThumbnailUploadTest(unittest.TestCase):
     def setUp(self):

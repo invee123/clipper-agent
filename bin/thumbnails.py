@@ -32,9 +32,9 @@ ASS_COLORS = {
 
 # Safe vertical text anchors on 1080x1920
 SAFE_BANDS = {
-    "top": (120, 460, 290),
+    "top": (160, 480, 320),
     "middle": (780, 1080, 930),
-    "bottom": (1280, 1680, 1480),
+    "bottom": (1220, 1560, 1390),
 }
 
 DEFAULT_THUMBNAIL_CFG = {
@@ -67,6 +67,24 @@ THUMB_SCHEMA = {
     "additionalProperties": False,
 }
 
+THUMB_QA_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "pass": {"type": "boolean"},
+        "defect": {
+            "type": "string",
+            "enum": ["none", "double_text", "blurry", "headless_or_cropped", "back_or_empty", "text_over_face"],
+        },
+        "fix": {
+            "type": "string",
+            "enum": ["none", "repick_frame", "move_text_top", "move_text_bottom"],
+        },
+        "reason": {"type": "string"},
+    },
+    "required": ["pass", "defect", "fix", "reason"],
+    "additionalProperties": False,
+}
+
 _STOP_FILLERS = {
     "the", "a", "an", "and", "or", "of", "to", "in", "on", "at", "for", "from", "with", "this", "that", "it",
     "he", "she", "they", "we", "you", "his", "her", "their", "was", "were", "is", "are", "just", "then",
@@ -77,7 +95,7 @@ _DANGLING_TAIL = {
     "BY", "MY", "HIS", "HER", "ITS", "FROM", "IS", "ARE", "WAS", "WERE",
 }
 
-MANIFEST_VERSION = 4
+MANIFEST_VERSION = 5
 
 
 def resolve_thumbnail_cfg(cfg):
@@ -575,27 +593,46 @@ def compose_vertical_frame(raw_bgr, faces=None, composition="auto", focal_x=None
     cx_px = W * (fx_pct / 100.0)
     gx0 = int(round(max(0.0, min(float(W - cw), cx_px - cw / 2.0))))
 
-    # Keep the 9:16 background strictly outside any corner/side webcam when a clean gameplay strip exists
-    exclude_box = hint_cam if is_avatar else cam_box
-    if exclude_box is None and best_face is not None and not is_avatar and float(best_face[2]) < 0.095 * W:
-        fx, fy, fw, fh = [float(v) for v in best_face[:4]]
-        exclude_box = [max(0.0, fx - fw), max(0.0, fy - fh), fw * 3.0, fh * 3.0]
-    if exclude_box is not None:
-        ex, _ey, ew, _eh = [float(v) for v in exclude_box[:4]]
-        left_hi = int(round(ex)) - 4 - cw
-        right_lo = int(round(ex + ew)) + 4
-        right_hi = W - cw
-        intervals = []
-        if left_hi >= 0:
-            intervals.append((0, left_hi))
-        if right_lo <= right_hi:
-            intervals.append((right_lo, right_hi))
-        if intervals:
-            gx0 = int(min(
-                (max(lo, min(hi, gx0)) for lo, hi in intervals),
-                key=lambda cand: abs(cand - gx0),
-            ))
+    # For non-stream full_scene, clamp crop window so a visible face isn't sliced off at the edge
+    is_stream_layout = bool(layout and layout.get("layout") in ("split", "avatar") and layout.get("cam"))
+    if comp == "full_scene" and not is_avatar and not is_stream_layout and best_face is not None:
+        fx, _fy, fw, _fh = [float(v) for v in best_face[:4]]
+        fcx = fx + fw / 2.0
+        slices_face = (gx0 < fx + fw and gx0 + cw > fx) and not (gx0 <= fx and gx0 + cw >= fx + fw)
+        near_face = abs(fcx - (gx0 + cw / 2.0)) <= (cw / 2.0 + 0.26 * W)
+        if slices_face or near_face:
+            pad_l = max(0.0, fx - 0.35 * fw)
+            pad_r = min(float(W), fx + 1.35 * fw)
+            lo_gx = max(0.0, pad_r - cw)
+            hi_gx = min(float(W - cw), pad_l)
+            if lo_gx <= hi_gx:
+                gx0 = int(round(max(lo_gx, min(hi_gx, gx0))))
+            else:
+                gx0 = int(round(max(0.0, min(float(W - cw), fcx - cw / 2.0))))
             fx_pct = int(round((gx0 + cw / 2.0) * 100.0 / float(W)))
+
+    # Only exclude corner/side webcam from background when rendering a separate PiP card
+    if comp == "pip_card":
+        exclude_box = hint_cam if is_avatar else cam_box
+        if exclude_box is None and best_face is not None and not is_avatar and float(best_face[2]) < 0.095 * W:
+            fx, fy, fw, fh = [float(v) for v in best_face[:4]]
+            exclude_box = [max(0.0, fx - fw), max(0.0, fy - fh), fw * 3.0, fh * 3.0]
+        if exclude_box is not None:
+            ex, _ey, ew, _eh = [float(v) for v in exclude_box[:4]]
+            left_hi = int(round(ex)) - 4 - cw
+            right_lo = int(round(ex + ew)) + 4
+            right_hi = W - cw
+            intervals = []
+            if left_hi >= 0:
+                intervals.append((0, left_hi))
+            if right_lo <= right_hi:
+                intervals.append((right_lo, right_hi))
+            if intervals:
+                gx0 = int(min(
+                    (max(lo, min(hi, gx0)) for lo, hi in intervals),
+                    key=lambda cand: abs(cand - gx0),
+                ))
+                fx_pct = int(round((gx0 + cw / 2.0) * 100.0 / float(W)))
 
     bg = cv2.resize(raw_bgr[:, gx0:gx0 + cw], (OUT_W, OUT_H), interpolation=cv2.INTER_LANCZOS4)
 
@@ -753,6 +790,57 @@ def _mouth_expressiveness(gray, face_row):
     return round(0.55 * span_norm + 0.45 * var_norm, 3)
 
 
+def detect_source_text(img_bgr):
+    """Detect burned-in captions/subtitles in top or bottom bands; returns (zone, count) or (None, 0)."""
+    if img_bgr is None or getattr(img_bgr, "size", 0) == 0:
+        return None, 0
+    h, w = img_bgr.shape[:2]
+    if h < 32 or w < 32:
+        return None, 0
+
+    sw = 640
+    sh = max(2, int(round(sw * h / float(w))))
+    sm = cv2.resize(img_bgr, (sw, sh), interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(sm, cv2.COLOR_BGR2GRAY)
+    hsv = cv2.cvtColor(sm, cv2.COLOR_BGR2HSV)
+
+    bright = (
+        ((gray >= 215) & (hsv[:, :, 1] <= 75))
+        | ((hsv[:, :, 2] >= 205) & (hsv[:, :, 1] >= 120) & (hsv[:, :, 0] >= 15) & (hsv[:, :, 0] <= 40))
+    )
+    dark = gray <= 60
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    near_dark = cv2.dilate(dark.astype(np.uint8), kernel) > 0
+    glyph = (bright & near_dark).astype(np.uint8)
+
+    x0 = int(sw * 0.08)
+    x1 = int(sw * 0.92)
+    for zone, y0, y1 in (("bottom", int(sh * 0.62), int(sh * 0.98)), ("top", int(sh * 0.02), int(sh * 0.34))):
+        if y1 <= y0 + 10 or x1 <= x0 + 20:
+            continue
+        band = glyph[y0:y1, x0:x1]
+        num, _labels, stats, centroids = cv2.connectedComponentsWithStats(band, connectivity=8)
+        letters = []
+        for i in range(1, num):
+            bw = int(stats[i, cv2.CC_STAT_WIDTH])
+            bh = int(stats[i, cv2.CC_STAT_HEIGHT])
+            area = int(stats[i, cv2.CC_STAT_AREA])
+            if 4 <= bw <= 60 and 10 <= bh <= 90 and area >= 22:
+                ar = bw / float(bh)
+                if 0.12 <= ar <= 2.2:
+                    letters.append((float(centroids[i][0]), float(centroids[i][1])))
+        best_row = 0
+        for _cx, cy in letters:
+            row = [pt for pt in letters if abs(pt[1] - cy) <= 22.0]
+            if len(row) >= 5:
+                xs = [pt[0] for pt in row]
+                if max(xs) - min(xs) >= 55.0:
+                    best_row = max(best_row, len(row))
+        if best_row >= 5:
+            return zone, best_row
+    return None, 0
+
+
 def score_candidate_frames(candidates, yunet=None, audio_peak_t=None):
     """Score extracted candidate frames deterministically with OpenCV + YuNet, rejecting dark/menu frames."""
     det = None
@@ -796,6 +884,7 @@ def score_candidate_frames(candidates, yunet=None, audio_peak_t=None):
             or bright_frac > 0.65
             or (flat_frac > 0.88 and sat_mean < 45.0)
         )
+        src_zone, _src_cnt = detect_source_text(im)
 
         faces_out = []
         expr = 0.0
@@ -840,6 +929,8 @@ def score_candidate_frames(candidates, yunet=None, audio_peak_t=None):
             "sharpness": round(sharp, 1),
             "face_sharpness": round(face_sharp, 1),
             "is_bad": is_bad,
+            "source_text_zone": src_zone,
+            "has_source_text": bool(src_zone),
             "faces": faces_out,
             "expressiveness": expr,
             "is_peak": is_peak,
@@ -856,13 +947,18 @@ def score_candidate_frames(candidates, yunet=None, audio_peak_t=None):
     for c, m in zip(candidates, raw_metrics):
         if not m.get("valid"):
             c.update({"luma_mean": 0.0, "luma_std": 0.0, "sharpness": 0.0, "faces": [],
-                      "expressiveness": 0.0, "is_bad": True, "is_peak": False, "heuristic_score": 0.0})
+                      "expressiveness": 0.0, "is_bad": True, "is_blurry": False,
+                      "source_text_zone": None, "has_source_text": False,
+                      "best_face_x_pct": None, "best_face_w_pct": 0.0,
+                      "is_peak": False, "heuristic_score": 0.0})
             continue
         sharp_norm = min(1.0, m["sharpness"] / max_sharp)
         fsharp_norm = min(1.0, m["face_sharpness"] / max_fsharp) if m["face_sharpness"] > 0 else sharp_norm
         sharp_pts = 24.0 * (0.65 * fsharp_norm + 0.35 * sharp_norm)
 
         face_pts = 0.0
+        best_face_x_pct = None
+        best_face_w_pct = 0.0
         conf_faces = [f for f in m["faces"] if f[4] >= 0.65]
         raw_area = float(max(1, m["raw_w"] * m["raw_h"]))
         if conf_faces:
@@ -870,6 +966,18 @@ def score_candidate_frames(candidates, yunet=None, audio_peak_t=None):
             area_frac = (bf[2] * bf[3]) / raw_area
             size_score = min(1.0, area_frac / 0.04)
             face_pts = 32.0 * (0.55 * bf[4] + 0.45 * size_score)
+            best_face_x_pct = int(round((bf[0] + bf[2] / 2.0) * 100.0 / float(max(1, m["raw_w"]))))
+            best_face_w_pct = round(bf[2] * 100.0 / float(max(1, m["raw_w"])), 1)
+
+        if m["is_bad"]:
+            is_blurry = False
+        elif conf_faces:
+            is_blurry = bool(m["face_sharpness"] < 22.0 and m["sharpness"] < 35.0)
+        else:
+            is_blurry = bool(
+                m["sharpness"] < 38.0
+                or (max_sharp >= 120.0 and m["sharpness"] < min(55.0, 0.15 * max_sharp))
+            )
 
         expr_pts = 16.0 * m["expressiveness"] if conf_faces else 0.0
         exp_dist = abs(m["luma_mean"] - 122.0) / 122.0
@@ -882,6 +990,10 @@ def score_candidate_frames(candidates, yunet=None, audio_peak_t=None):
         total = sharp_pts + face_pts + expr_pts + color_pts + peak_pts
         if m["is_bad"]:
             total -= 55.0
+        if m["has_source_text"]:
+            total -= 24.0
+        if is_blurry:
+            total -= 10.0
         total = round(max(0.0, min(100.0, total)), 1)
 
         c.update({
@@ -892,9 +1004,15 @@ def score_candidate_frames(candidates, yunet=None, audio_peak_t=None):
             "dark_frac": m["dark_frac"],
             "flat_frac": m["flat_frac"],
             "sharpness": m["sharpness"],
-            "faces": m["faces"],
-            "expressiveness": m["expressiveness"],
+            "face_sharpness": m["face_sharpness"],
             "is_bad": m["is_bad"],
+            "is_blurry": is_blurry,
+            "source_text_zone": m["source_text_zone"],
+            "has_source_text": m["has_source_text"],
+            "faces": m["faces"],
+            "best_face_x_pct": best_face_x_pct,
+            "best_face_w_pct": best_face_w_pct,
+            "expressiveness": m["expressiveness"],
             "is_peak": m["is_peak"],
             "heuristic_score": total,
         })
@@ -1004,9 +1122,13 @@ def _overlap_area(box_a, box_b):
     return iw * ih
 
 
-def pick_safe_text_position(faces, requested="auto"):
+def pick_safe_text_position(faces, requested="auto", avoid_zone=None):
     """Choose top/middle/bottom safe band minimizing overlap with YuNet faces on 1080x1920."""
     req = str(requested or "auto").strip().lower()
+    avoid = str(avoid_zone or "").strip().lower()
+    if avoid not in SAFE_BANDS:
+        avoid = None
+
     conf_boxes = [
         (f[0], f[1], f[0] + f[2], f[1] + f[3])
         for f in (faces or [])
@@ -1016,9 +1138,12 @@ def pick_safe_text_position(faces, requested="auto"):
     def band_overlap(pos):
         y0, y1, _ = SAFE_BANDS[pos]
         band_box = (60, y0, OUT_W - 60, y1)
-        return sum(_overlap_area(band_box, fb) for fb in conf_boxes)
+        ov = sum(_overlap_area(band_box, fb) for fb in conf_boxes)
+        if avoid and pos == avoid:
+            ov += 1_000_000
+        return ov
 
-    if req in SAFE_BANDS:
+    if req in SAFE_BANDS and req != avoid:
         ov = band_overlap(req)
         if not conf_boxes or ov < 12000:
             return req
@@ -1036,6 +1161,8 @@ def select_best_candidate(
     tcfg=None,
     sheet_path=None,
     layout=None,
+    exclude_indices=None,
+    qa_feedback=None,
     log=print,
 ):
     """Pick the best candidate index + composition + focal_x + headline + safe text placement."""
@@ -1044,15 +1171,30 @@ def select_best_candidate(
     tcfg = tcfg or DEFAULT_THUMBNAIL_CFG
     max_words = int(tcfg.get("text_max_words", 4))
 
-    ranked = sorted(range(len(candidates)), key=lambda i: (-float(candidates[i].get("heuristic_score", 0.0)), i))
+    max_n = min(12, len(candidates))
+    exclude_set = {int(i) for i in (exclude_indices or ()) if 0 <= int(i) < max_n}
+    allow_exclude = len(exclude_set) < len(candidates)
+
+    ranked = sorted(
+        range(len(candidates)),
+        key=lambda i: (1 if (allow_exclude and i in exclude_set) else 0, -float(candidates[i].get("heuristic_score", 0.0)), i),
+    )
     best_idx = ranked[0]
     fallback_headline = derive_thumbnail_headline(title, hook, max_words=max_words)
-    best_faces = candidates[best_idx].get("faces") or []
+    best_cand = candidates[best_idx]
+    best_faces = best_cand.get("faces") or []
     best_comp = "auto"
-    best_focal_x = None
-    best_pos = "bottom" if candidates[best_idx].get("source") == "clean" else pick_safe_text_position(best_faces, requested="auto")
+    best_focal_x = best_cand.get("best_face_x_pct")
+    avoid_z = best_cand.get("source_text_zone")
+    best_pos = (
+        pick_safe_text_position(best_faces, requested="bottom", avoid_zone=avoid_z)
+        if best_cand.get("source") == "clean"
+        else pick_safe_text_position(best_faces, requested="auto", avoid_zone=avoid_z)
+    )
     accent = "yellow"
     reason = "Selected top OpenCV/YuNet frame"
+
+    is_stream_cam = bool(layout and layout.get("layout") in ("split", "avatar") and layout.get("cam"))
 
     use_vision = bool(tcfg.get("use_vision", True))
     if use_vision and llm_client is not None and not getattr(llm_client, "mock", False) and len(candidates) >= 1:
@@ -1063,44 +1205,77 @@ def select_best_candidate(
             lines = []
             for idx, c in enumerate(candidates[:12]):
                 hints = []
-                if c.get("faces") and any(f[4] >= 0.65 for f in c["faces"]):
+                fx_pct = c.get("best_face_x_pct")
+                if fx_pct is not None:
+                    hints.append(f"face @ x={fx_pct}%")
+                elif c.get("faces") and any(f[4] >= 0.65 for f in c["faces"]):
                     hints.append("face")
+                else:
+                    hints.append("NO FACE")
+                if c.get("has_source_text"):
+                    hints.append(f"SOURCE TEXT ({c.get('source_text_zone') or 'edge'})")
+                if c.get("is_blurry"):
+                    hints.append("BLURRY")
                 if c.get("is_peak"):
                     hints.append("audio peak")
                 if c.get("is_bad"):
                     hints.append("DARK/MENU")
-                hint_s = f" ({', '.join(hints)})" if hints else ""
-                lines.append(f"[{idx}] t={c.get('t', 0):.1f}s{hint_s}")
+                if idx in exclude_set:
+                    hints.append("REJECTED")
+                lines.append(f"[{idx}] t={c.get('t', 0):.1f}s ({', '.join(hints)})")
+
+            qa_note = f"\nPrevious pick failed QA: {qa_feedback}. Pick a DIFFERENT clean frame.\n" if qa_feedback else ""
+            common_bans = (
+                "- STRICT BANS (unless every frame has them): NEVER pick frames tagged SOURCE TEXT (burned-in captions collide with our headline), "
+                "BLURRY, DARK/MENU, or REJECTED.\n"
+                "- NEVER pick headless torsos, backs of people's heads, belt/waist close-ups, or empty walls/doors when a frame with a clear person/face or key subject exists.\n"
+            )
+            if is_stream_cam:
+                comp_rules = (
+                    "- GAMEPLAY & VISUAL CLARITY BEAT AUDIO: Prefer a sharp, colorful gameplay frame with unmistakable game subjects/props + corner reaction over zoomed static talking heads or empty grass/trees.\n"
+                    "- composition:\n"
+                    "  * 'pip_card': full-screen vertical gameplay with a clean rounded reaction face card in the corner — PICK THIS whenever at least half the frame shows recognizable gameplay alongside a webcam.\n"
+                    "  * 'hero_face': dramatic close-up reaction portrait — RESERVE THIS ONLY when the best frame is a big emotional reaction and the rest of the frame is mostly empty background.\n"
+                    "  * 'full_scene': pure full-screen gameplay/action (when no face or action matters most).\n"
+                    "- focal_x: integer 0..100 horizontal % strictly on the GAMEPLAY side away from any corner webcam or chat.\n"
+                )
+            else:
+                comp_rules = (
+                    "- VISUAL CLARITY & SUBJECT FRAMING: Pick a sharp, iconic frame showing BOTH a clear human face/expression AND the main subject/action (car, stunt, object), OR a tight expressive face reaction.\n"
+                    "- IMPORTANT 9:16 CROP RULE: The final vertical thumbnail only keeps ~32% of the horizontal width centered on focal_x! Place focal_x directly on the main person/face (use 'face @ x=XX%' as a guide) or center of action so nobody is sliced in half.\n"
+                    "- composition: use 'hero_face' for close-up reactions or portraits, or 'full_scene' for full-height action/vehicle+person shots (do NOT use 'pip_card' for non-stream videos).\n"
+                    "- focal_x: integer 0..100 horizontal % centered on the main person/subject.\n"
+                )
 
             prompt = (
-                f"You are a viral YouTube Shorts thumbnail art director. Pick the single best frame from this labeled contact sheet ([0]..[{len(candidates[:12]) - 1}]).\n"
+                f"You are a viral YouTube Shorts thumbnail art director. Pick the single best frame from this labeled contact sheet ([0]..[{max_n - 1}]).\n"
                 f"Clip title: {title}\n"
                 f"Clip hook: {hook}\n"
                 f"Context: {(desc or '')[:220]}\n"
+                f"{qa_note}"
                 f"Frames:\n" + "\n".join(lines) + "\n\n"
                 "Selection rules:\n"
-                "- NEVER pick black screens, loading screens, pause menus, skill trees, text-only victory/death screens ('Success!', 'Continue?'), or blank stares.\n"
-                "- GAMEPLAY & VISUAL CLARITY BEAT AUDIO: Prefer a sharp, colorful gameplay frame with unmistakable game subjects/props (vehicles, obstacles, snow/candy props, desert action) + corner reaction over zoomed static talking heads or empty green grass/blurry trees — even if the zoomed/empty frame is tagged (audio peak).\n"
-                "- composition:\n"
-                "  * 'pip_card': full-screen vertical gameplay with a clean rounded reaction face card in the corner — PICK THIS whenever at least half the frame shows recognizable, colorful gameplay alongside a webcam (including a truck/scene on the left and webcam on the right).\n"
-                "  * 'hero_face': dramatic close-up reaction portrait — RESERVE THIS ONLY when the best frame is an unmistakable big emotional reaction (screaming, laughing, shocked) and the rest of the frame is mostly empty grass, sky, blurry trees, or wall.\n"
-                "  * 'full_scene': pure full-screen gameplay/action (when no face or reaction matters less than the action).\n"
-                "- focal_x: for 'pip_card'/'full_scene', integer 0..100 horizontal % strictly on the GAMEPLAY side away from any corner webcam or chat.\n"
+                f"{common_bans}"
+                f"{comp_rules}"
                 "- headline: 2-3 punchy ALL-CAPS words (<= 20 chars, COMPLETE phrase — never cut off mid-phrase like 'IN A', no hashtags, no profanity).\n"
-                "- text_position: 'bottom' (preferred for pip_card/full_scene) or 'top'.\n"
+                "- text_position: 'bottom' (preferred) or 'top' (pick 'top' if the subject/action sits low).\n"
                 "- accent_color: 'yellow', 'red', 'cyan', or 'white' for the punchline word.\n"
-                'Reply with ONLY JSON: {"best_index":0,"composition":"pip_card","focal_x":55,"headline":"NO REFUND","text_position":"bottom","accent_color":"red","reason":"short reason"}'
+                'Reply with ONLY JSON: {"best_index":0,"composition":"full_scene","focal_x":55,"headline":"NO REFUND","text_position":"bottom","accent_color":"red","reason":"short reason"}'
             )
 
             def _validate(obj):
                 if not isinstance(obj, dict):
                     raise ValueError("expected JSON object")
                 bi = int(obj["best_index"])
-                if not (0 <= bi < len(candidates[:12])):
+                if not (0 <= bi < max_n):
                     raise ValueError(f"best_index {bi} out of range")
+                if allow_exclude and len(exclude_set) < max_n and bi in exclude_set:
+                    raise ValueError(f"best_index {bi} was rejected by QA; pick another frame")
                 comp = str(obj.get("composition") or "auto").strip().lower()
                 if comp not in ("pip_card", "hero_face", "full_scene"):
                     comp = "auto"
+                if not is_stream_cam and comp == "pip_card":
+                    comp = "full_scene"
                 fx = int(obj.get("focal_x", 50))
                 fx = max(10, min(90, fx))
                 hl = _sanitize_headline(obj.get("headline"), max_words=max_words) or fallback_headline
@@ -1136,11 +1311,21 @@ def select_best_candidate(
             fallback_headline = picked["headline"]
             accent = picked["accent_color"]
             reason = picked["reason"]
-            # Avoid letting an edge-case hero_face put bottom text over a chin if face is low
+            picked_avoid = candidates[best_idx].get("source_text_zone")
             if candidates[best_idx].get("source") == "clean":
                 best_pos = picked["text_position"]
+                if picked_avoid and best_pos == picked_avoid:
+                    best_pos = pick_safe_text_position(
+                        candidates[best_idx].get("faces") or [],
+                        requested=best_pos,
+                        avoid_zone=picked_avoid,
+                    )
             else:
-                best_pos = pick_safe_text_position(candidates[best_idx].get("faces") or [], requested=picked["text_position"])
+                best_pos = pick_safe_text_position(
+                    candidates[best_idx].get("faces") or [],
+                    requested=picked["text_position"],
+                    avoid_zone=picked_avoid,
+                )
         except Exception as ex:
             log(f"    thumbnail vision selection fallback ({ex}); using top OpenCV/YuNet candidate [{best_idx}]")
 
@@ -1389,6 +1574,130 @@ def _detect_faces_bgr(img_bgr, yunet):
         return []
 
 
+def _qa_rendered_thumbnail(out_path, headline="", llm_client=None, log=print):
+    """Run a quick vision QA pass on the rendered 1080x1920 thumbnail to catch framing/text defects."""
+    if llm_client is None or getattr(llm_client, "mock", False) or not out_path or not os.path.exists(out_path):
+        return {"pass": True, "defect": "none", "fix": "none", "reason": ""}
+
+    im = cv2.imread(out_path)
+    if im is None:
+        return {"pass": True, "defect": "none", "fix": "none", "reason": ""}
+
+    tmp_dir = tempfile.mkdtemp(prefix="thumb_qa_")
+    try:
+        small_path = os.path.join(tmp_dir, "qa.jpg")
+        small = cv2.resize(im, (360, 640), interpolation=cv2.INTER_AREA)
+        cv2.imwrite(small_path, small, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+
+        hl_note = f"The overlaid headline should read {headline!r}." if headline else "There is no headline overlay."
+        prompt = (
+            f"Inspect this rendered 9:16 YouTube Shorts thumbnail. {hl_note}\n"
+            "Fail (pass=false) ONLY if there is an obvious severe defect:\n"
+            "- double_text: our headline overlaps burned-in source captions/subtitles -> fix='move_text_top' or 'move_text_bottom' (or 'repick_frame' if needed)\n"
+            "- blurry: heavy motion blur makes the main subject smeared/unreadable -> fix='repick_frame'\n"
+            "- headless_or_cropped: a person's head is cut off leaving a headless torso, or a key face is sliced in half at the edge -> fix='repick_frame'\n"
+            "- back_or_empty: only backs of heads, empty ground/wall, or random unreadable close-up -> fix='repick_frame'\n"
+            "- text_over_face: headline covers the main person's eyes/face -> fix='move_text_top' or 'move_text_bottom'\n"
+            "Otherwise pass=true, defect='none', fix='none'.\n"
+            'Reply with ONLY JSON: {"pass":true,"defect":"none","fix":"none","reason":"short reason"}'
+        )
+
+        def _validate_qa(obj):
+            if not isinstance(obj, dict) or not isinstance(obj.get("pass"), bool):
+                raise ValueError("expected pass boolean")
+            defect = str(obj.get("defect") or "none").strip()
+            if defect not in ("none", "double_text", "blurry", "headless_or_cropped", "back_or_empty", "text_over_face"):
+                defect = "none" if obj["pass"] else "headless_or_cropped"
+            fix = str(obj.get("fix") or "none").strip()
+            if fix not in ("none", "repick_frame", "move_text_top", "move_text_bottom"):
+                fix = "none" if obj["pass"] else "repick_frame"
+            return {
+                "pass": obj["pass"],
+                "defect": defect,
+                "fix": fix,
+                "reason": str(obj.get("reason") or "")[:180],
+            }
+
+        return llm_client.chat_json(
+            "qa_thumbnail",
+            "You are a strict YouTube Shorts thumbnail QA reviewer. Answer only with JSON.",
+            [{"type": "text", "text": prompt}, llmmod.image_part(small_path)],
+            _validate_qa,
+            schema=THUMB_QA_SCHEMA,
+            max_tokens=220,
+            reasoning_effort="none",
+        )
+    except Exception as ex:
+        log(f"    thumbnail QA skipped ({ex})")
+        return {"pass": True, "defect": "none", "fix": "none", "reason": ""}
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def _compose_and_render_thumbnail(
+    cand,
+    source_kind,
+    out_path,
+    mode,
+    comp,
+    focal_x,
+    final_hl,
+    pos,
+    accent,
+    color_pop,
+    vignette,
+    text_overlay,
+    layout,
+    yunet,
+    fonts_dir,
+    font_name,
+    jpeg_quality,
+    explicit_text_pos=False,
+):
+    """Compose vertical frame (when clean raw exists) and render final thumbnail JPEG; returns final text_position."""
+    render_src = cand["path"]
+    tmp_comp_dir = None
+    final_pos = pos
+    avoid_z = None if explicit_text_pos else cand.get("source_text_zone")
+    try:
+        if source_kind == "clean" and cand.get("raw_path") and os.path.exists(cand["raw_path"]):
+            raw_im = cv2.imread(cand["raw_path"])
+            if raw_im is not None:
+                vert = compose_vertical_frame(
+                    raw_im,
+                    faces=cand.get("faces"),
+                    composition=comp,
+                    focal_x=focal_x,
+                    layout=layout,
+                )
+                if final_hl and not explicit_text_pos:
+                    comp_faces = _detect_faces_bgr(vert, yunet)
+                    if comp_faces or avoid_z:
+                        final_pos = pick_safe_text_position(comp_faces, requested=final_pos, avoid_zone=avoid_z)
+                tmp_comp_dir = tempfile.mkdtemp(prefix="thumb_comp_")
+                render_src = os.path.join(tmp_comp_dir, "composed.png")
+                cv2.imwrite(render_src, vert)
+
+        render_thumbnail_image(
+            candidate_path=render_src,
+            out_path=out_path,
+            mode=mode,
+            headline=final_hl,
+            text_position=final_pos,
+            accent_color=accent,
+            color_pop=color_pop,
+            vignette=vignette,
+            text_overlay=text_overlay,
+            fonts_dir=fonts_dir,
+            font_name=font_name,
+            jpeg_quality=jpeg_quality,
+        )
+    finally:
+        if tmp_comp_dir:
+            shutil.rmtree(tmp_comp_dir, ignore_errors=True)
+    return final_pos
+
+
 def generate_clip_thumbnail(
     out_path,
     cand_dir,
@@ -1463,7 +1772,11 @@ def generate_clip_thumbnail(
         raw_hl = ov.get("headline")
         headline = _sanitize_headline(raw_hl, max_words=tcfg["text_max_words"]) if raw_hl is not None else derive_thumbnail_headline(title, hook, max_words=tcfg["text_max_words"])
         req_pos = ov.get("text_position") or ("bottom" if source_kind == "clean" else "auto")
-        pos = req_pos if (source_kind == "clean" and req_pos in SAFE_BANDS) else pick_safe_text_position(cand.get("faces") or [], requested=req_pos)
+        avoid_z = None if ov.get("text_position") else cand.get("source_text_zone")
+        if source_kind == "clean" and req_pos in SAFE_BANDS and req_pos != avoid_z:
+            pos = req_pos
+        else:
+            pos = pick_safe_text_position(cand.get("faces") or [], requested=req_pos, avoid_zone=avoid_z)
         accent = str(ov.get("accent_color") or "yellow").strip().lower()
         if accent not in ACCENT_COLORS:
             accent = "yellow"
@@ -1488,51 +1801,116 @@ def generate_clip_thumbnail(
         focal_x = int(ov["focal_x"]) if ov.get("focal_x") is not None else sel.get("focal_x")
         headline = _sanitize_headline(ov["headline"], max_words=tcfg["text_max_words"]) if ov.get("headline") else sel["headline"]
         req_pos = ov.get("text_position") or sel["text_position"]
-        pos = req_pos if (source_kind == "clean" and req_pos in SAFE_BANDS) else pick_safe_text_position(cand.get("faces") or [], requested=req_pos)
+        avoid_z = None if ov.get("text_position") else cand.get("source_text_zone")
+        if source_kind == "clean" and req_pos in SAFE_BANDS and req_pos != avoid_z:
+            pos = req_pos
+        else:
+            pos = pick_safe_text_position(cand.get("faces") or [], requested=req_pos, avoid_zone=avoid_z)
         accent = ov["accent_color"] if ov.get("accent_color") in ACCENT_COLORS else sel["accent_color"]
         reason = sel["reason"]
 
     final_hl = "" if (mode == "best_frame" or not text_overlay) else headline
+    explicit_tp = bool(ov.get("text_position"))
 
-    # Compose clean 1080x1920 image from raw 16:9 frame when available
-    render_src = cand["path"]
-    tmp_comp_dir = None
-    try:
-        if source_kind == "clean" and cand.get("raw_path") and os.path.exists(cand["raw_path"]):
-            raw_im = cv2.imread(cand["raw_path"])
-            if raw_im is not None:
-                vert = compose_vertical_frame(
-                    raw_im,
-                    faces=cand.get("faces"),
-                    composition=comp,
+    pos = _compose_and_render_thumbnail(
+        cand=cand,
+        source_kind=source_kind,
+        out_path=out_path,
+        mode=mode,
+        comp=comp,
+        focal_x=focal_x,
+        final_hl=final_hl,
+        pos=pos,
+        accent=accent,
+        color_pop=color_pop,
+        vignette=vignette,
+        text_overlay=text_overlay,
+        layout=layout,
+        yunet=yunet,
+        fonts_dir=fonts_dir,
+        font_name=cfg.get("font_name", "Anton"),
+        jpeg_quality=tcfg["jpeg_quality"],
+        explicit_text_pos=explicit_tp,
+    )
+
+    if use_vision and llm_client is not None and not getattr(llm_client, "mock", False) and explicit_idx is None and len(candidates) > 1:
+        qa = _qa_rendered_thumbnail(out_path, headline=final_hl, llm_client=llm_client, log=log)
+        if not qa.get("pass", True):
+            fix = qa.get("fix") or "repick_frame"
+            if fix in ("move_text_top", "move_text_bottom") and not explicit_tp and final_hl:
+                new_pos = "top" if fix == "move_text_top" else "bottom"
+                log(f"    thumbnail QA flagged ({qa.get('defect')}): {qa.get('reason')} -> moving text to {new_pos}")
+                pos = _compose_and_render_thumbnail(
+                    cand=cand,
+                    source_kind=source_kind,
+                    out_path=out_path,
+                    mode=mode,
+                    comp=comp,
                     focal_x=focal_x,
+                    final_hl=final_hl,
+                    pos=new_pos,
+                    accent=accent,
+                    color_pop=color_pop,
+                    vignette=vignette,
+                    text_overlay=text_overlay,
                     layout=layout,
+                    yunet=yunet,
+                    fonts_dir=fonts_dir,
+                    font_name=cfg.get("font_name", "Anton"),
+                    jpeg_quality=tcfg["jpeg_quality"],
+                    explicit_text_pos=True,
                 )
-                if final_hl and not ov.get("text_position"):
-                    comp_faces = _detect_faces_bgr(vert, yunet)
-                    if comp_faces:
-                        pos = pick_safe_text_position(comp_faces, requested=pos)
-                tmp_comp_dir = tempfile.mkdtemp(prefix="thumb_comp_")
-                render_src = os.path.join(tmp_comp_dir, "composed.png")
-                cv2.imwrite(render_src, vert)
-
-        render_thumbnail_image(
-            candidate_path=render_src,
-            out_path=out_path,
-            mode=mode,
-            headline=final_hl,
-            text_position=pos,
-            accent_color=accent,
-            color_pop=color_pop,
-            vignette=vignette,
-            text_overlay=text_overlay,
-            fonts_dir=fonts_dir,
-            font_name=cfg.get("font_name", "Anton"),
-            jpeg_quality=tcfg["jpeg_quality"],
-        )
-    finally:
-        if tmp_comp_dir:
-            shutil.rmtree(tmp_comp_dir, ignore_errors=True)
+            else:
+                log(f"    thumbnail QA flagged ({qa.get('defect')}): {qa.get('reason')} -> retrying selection without [{idx}]")
+                sel2 = select_best_candidate(
+                    candidates,
+                    title=title,
+                    hook=hook,
+                    desc=desc,
+                    llm_client=llm_client,
+                    tcfg={**tcfg, "use_vision": use_vision},
+                    sheet_path=os.path.join(cand_dir, "sheet.jpg"),
+                    layout=layout,
+                    exclude_indices={idx},
+                    qa_feedback=f"{qa.get('defect')}: {qa.get('reason')}",
+                    log=log,
+                )
+                idx = sel2["best_index"]
+                cand = candidates[idx]
+                comp = str(ov.get("composition") or sel2.get("composition") or "auto").strip().lower()
+                if comp not in COMPOSITIONS:
+                    comp = "auto"
+                focal_x = int(ov["focal_x"]) if ov.get("focal_x") is not None else sel2.get("focal_x")
+                headline = _sanitize_headline(ov["headline"], max_words=tcfg["text_max_words"]) if ov.get("headline") else sel2["headline"]
+                final_hl = "" if (mode == "best_frame" or not text_overlay) else headline
+                req_pos = ov.get("text_position") or sel2["text_position"]
+                avoid_z2 = None if explicit_tp else cand.get("source_text_zone")
+                if source_kind == "clean" and req_pos in SAFE_BANDS and req_pos != avoid_z2:
+                    pos = req_pos
+                else:
+                    pos = pick_safe_text_position(cand.get("faces") or [], requested=req_pos, avoid_zone=avoid_z2)
+                accent = ov["accent_color"] if ov.get("accent_color") in ACCENT_COLORS else sel2["accent_color"]
+                reason = sel2["reason"]
+                pos = _compose_and_render_thumbnail(
+                    cand=cand,
+                    source_kind=source_kind,
+                    out_path=out_path,
+                    mode=mode,
+                    comp=comp,
+                    focal_x=focal_x,
+                    final_hl=final_hl,
+                    pos=pos,
+                    accent=accent,
+                    color_pop=color_pop,
+                    vignette=vignette,
+                    text_overlay=text_overlay,
+                    layout=layout,
+                    yunet=yunet,
+                    fonts_dir=fonts_dir,
+                    font_name=cfg.get("font_name", "Anton"),
+                    jpeg_quality=tcfg["jpeg_quality"],
+                    explicit_text_pos=explicit_tp,
+                )
 
     return {
         "out": out_path,
