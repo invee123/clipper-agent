@@ -95,6 +95,11 @@ _DANGLING_TAIL = {
     "BY", "MY", "HIS", "HER", "ITS", "FROM", "IS", "ARE", "WAS", "WERE",
 }
 
+GENERIC_HEADLINES = {
+    "NO WAY", "WAIT FOR IT", "WATCH THIS", "WHAT HAPPENED", "HE DID WHAT",
+    "NOT READY", "SO CRAZY", "OMG",
+}
+
 MANIFEST_VERSION = 5
 
 
@@ -1087,13 +1092,47 @@ def _sanitize_headline(raw, max_words=4):
     return joined
 
 
-def derive_thumbnail_headline(title, hook="", max_words=4):
-    """Deterministically derive a punchy complete ALL-CAPS thumbnail headline from hook or title."""
+def _norm_echo_word(w):
+    """Normalize a word for title/headline overlap checks (simple suffix + plural folding)."""
+    s = re.sub(r"'s$", "", str(w or "").lower()).replace("'", "")
+    if s.endswith("ies") and len(s) > 4:
+        return s[:-3] + "y"
+    if s.endswith("s") and not s.endswith("ss") and len(s) > 3:
+        return s[:-1]
+    if s.endswith("ed") and len(s) > 4:
+        b = s[:-2]
+        return b[:-1] if len(b) > 2 and b[-1] == b[-2] else b
+    if s.endswith("ing") and len(s) > 5:
+        b = s[:-3]
+        return b[:-1] if len(b) > 2 and b[-1] == b[-2] else b
+    return s
+
+
+def headline_echoes_title(headline, title):
+    """Return True if >=80% of headline's non-filler content words already appear in title."""
+    hl_raw = re.sub(r"[^a-z0-9' ]", " ", (headline or "").lower()).split()
+    tl_raw = re.sub(r"[^a-z0-9' ]", " ", (title or "").lower()).split()
+    hwords = [_norm_echo_word(w) for w in hl_raw]
+    twords = {_norm_echo_word(w) for w in tl_raw}
+    hcontent = [w for w in hwords if w not in _STOP_FILLERS and (len(w) > 1 or w.isdigit())]
+    tcontent = {w for w in twords if w not in _STOP_FILLERS and (len(w) > 1 or w.isdigit())}
+    if not hcontent or not tcontent:
+        return False
+    overlap = sum(1 for w in hcontent if w in tcontent)
+    return (overlap / float(len(hcontent))) >= 0.8
+
+
+def derive_thumbnail_headline(title, hook="", max_words=4, thumb_options=None):
+    """Deterministically derive a punchy complete ALL-CAPS thumbnail headline from thumb_options, hook, or title."""
     max_words = max(2, min(5, int(max_words or 4)))
+    for opt in (thumb_options or []):
+        cand = _sanitize_headline(opt, max_words=max_words)
+        if cand and len(cand) <= 20 and cand not in GENERIC_HEADLINES and not headline_echoes_title(cand, title):
+            return cand
+
     clean_hook = _sanitize_headline(hook, max_words=max_words)
     hook_words = clean_hook.split()
-    generic_hooks = {"NO WAY", "WAIT FOR IT", "WATCH THIS", "WHAT HAPPENED", "HE DID WHAT"}
-    if 2 <= len(hook_words) <= max_words and clean_hook not in generic_hooks:
+    if 2 <= len(hook_words) <= max_words and clean_hook not in GENERIC_HEADLINES:
         return clean_hook
 
     raw_title = _mask_thumb_profanity(re.sub(r"[{}\\]", "", str(title or "")).strip())
@@ -1163,6 +1202,9 @@ def select_best_candidate(
     layout=None,
     exclude_indices=None,
     qa_feedback=None,
+    story="",
+    thumb_options=None,
+    llm_cfg=None,
     log=print,
 ):
     """Pick the best candidate index + composition + focal_x + headline + safe text placement."""
@@ -1180,7 +1222,15 @@ def select_best_candidate(
         key=lambda i: (1 if (allow_exclude and i in exclude_set) else 0, -float(candidates[i].get("heuristic_score", 0.0)), i),
     )
     best_idx = ranked[0]
-    fallback_headline = derive_thumbnail_headline(title, hook, max_words=max_words)
+    fallback_headline = derive_thumbnail_headline(title, hook, max_words=max_words, thumb_options=thumb_options)
+    clean_opts = []
+    seen_opts = set()
+    for raw_o in (thumb_options or []):
+        so = _sanitize_headline(raw_o, max_words=min(3, max_words))
+        if so and len(so) <= 20 and so not in GENERIC_HEADLINES and not headline_echoes_title(so, title):
+            if so.lower() not in seen_opts:
+                seen_opts.add(so.lower())
+                clean_opts.append(so)
     best_cand = candidates[best_idx]
     best_faces = best_cand.get("faces") or []
     best_comp = "auto"
@@ -1247,20 +1297,32 @@ def select_best_candidate(
                     "- focal_x: integer 0..100 horizontal % centered on the main person/subject.\n"
                 )
 
+            story_line = f"Story/Payoff: {str(story).strip()[:220]}\n" if str(story or "").strip() else ""
+            opts_line = f"Suggested punchy headline options: {', '.join(clean_opts)}\n" if clean_opts else ""
+            hl_choice_hint = (
+                "  * Pick the suggested option that best fits the selected frame's expression/action, or write an even sharper 1-3 word punchline for that exact frame.\n"
+                if clean_opts else ""
+            )
+
             prompt = (
                 f"You are a viral YouTube Shorts thumbnail art director. Pick the single best frame from this labeled contact sheet ([0]..[{max_n - 1}]).\n"
                 f"Clip title: {title}\n"
                 f"Clip hook: {hook}\n"
                 f"Context: {(desc or '')[:220]}\n"
+                f"{story_line}"
+                f"{opts_line}"
                 f"{qa_note}"
                 f"Frames:\n" + "\n".join(lines) + "\n\n"
                 "Selection rules:\n"
                 f"{common_bans}"
                 f"{comp_rules}"
-                "- headline: 2-3 punchy ALL-CAPS words (<= 20 chars, COMPLETE phrase — never cut off mid-phrase like 'IN A', no hashtags, no profanity).\n"
+                "- headline (1 + 1 = 3 Thumbnail Text Rule): 1-3 punchy ALL-CAPS words (<= 18 chars, COMPLETE phrase — never cut off mid-phrase like 'IN A', no hashtags, no profanity).\n"
+                "  * Must COMPLEMENT the title and image — add stakes, emotion, or ironic contrast (e.g. 'BARE HANDS?!', 'TOP DOWN?!', 'ZERO REFUND', 'TRAP BUTTON', 'INSTANT REGRET', 'COOKED', 'WHO IS THAT?!').\n"
+                "  * NEVER literally label what is visibly obvious ('GUY ON CAR', 'TREE DRIVER', 'WRONG PAPER') and NEVER repeat words from the title.\n"
+                f"{hl_choice_hint}"
                 "- text_position: 'bottom' (preferred) or 'top' (pick 'top' if the subject/action sits low).\n"
                 "- accent_color: 'yellow', 'red', 'cyan', or 'white' for the punchline word.\n"
-                'Reply with ONLY JSON: {"best_index":0,"composition":"full_scene","focal_x":55,"headline":"NO REFUND","text_position":"bottom","accent_color":"red","reason":"short reason"}'
+                'Reply with ONLY JSON: {"best_index":0,"composition":"full_scene","focal_x":55,"headline":"BARE HANDS?!","text_position":"bottom","accent_color":"red","reason":"short reason"}'
             )
 
             def _validate(obj):
@@ -1278,7 +1340,13 @@ def select_best_candidate(
                     comp = "full_scene"
                 fx = int(obj.get("focal_x", 50))
                 fx = max(10, min(90, fx))
-                hl = _sanitize_headline(obj.get("headline"), max_words=max_words) or fallback_headline
+                raw_hl_in = _sanitize_headline(obj.get("headline"), max_words=max_words)
+                if raw_hl_in:
+                    if raw_hl_in in GENERIC_HEADLINES:
+                        raise ValueError(f"headline {raw_hl_in!r} is too generic; write a clip-specific 1-3 word stakes/reaction punchline")
+                    if title and headline_echoes_title(raw_hl_in, title):
+                        raise ValueError(f"headline {raw_hl_in!r} repeats the title; write a complementary 1-3 word stakes/irony/reaction punchline")
+                hl = raw_hl_in or fallback_headline
                 tp = str(obj.get("text_position") or "bottom").strip().lower()
                 if tp not in ("top", "bottom"):
                     tp = "bottom"
@@ -1296,14 +1364,19 @@ def select_best_candidate(
                     "reason": rs,
                 }
 
+            thumb_kwargs = {
+                "schema": THUMB_SCHEMA,
+                "max_tokens": 1500,
+                "reasoning_effort": (llm_cfg or {}).get("thumb_reasoning_effort", "low") if llm_cfg is not None else "none",
+            }
+            if isinstance(llm_client, llmmod.LLM):
+                thumb_kwargs["temperature"] = float((llm_cfg or {}).get("thumb_temperature", 0.65))
             picked = llm_client.chat_json(
                 "pick_thumbnail",
                 "You are a viral YouTube Shorts thumbnail art director. Answer only with JSON.",
                 [{"type": "text", "text": prompt}, llmmod.image_part(sheet_path)],
                 _validate,
-                schema=THUMB_SCHEMA,
-                max_tokens=450,
-                reasoning_effort="none",
+                **thumb_kwargs,
             )
             best_idx = picked["best_index"]
             best_comp = picked["composition"]
@@ -1434,7 +1507,7 @@ def _format_ass_headline(headline, accent_color="yellow"):
         parts = []
         for idx, w in enumerate(all_words):
             ew = R.esc(w)
-            if idx == target_idx and len(all_words) >= 2:
+            if idx == target_idx:
                 parts.append(rf"{{\c{acc_hex}}}{ew}{{\c&H00FFFFFF&}}")
             else:
                 parts.append(ew)
@@ -1709,6 +1782,8 @@ def generate_clip_thumbnail(
     title="",
     hook="",
     desc="",
+    story="",
+    thumb_options=None,
     cfg=None,
     yunet=None,
     fonts_dir=None,
@@ -1770,7 +1845,7 @@ def generate_clip_thumbnail(
             comp = "auto"
         focal_x = int(ov["focal_x"]) if ov.get("focal_x") is not None else None
         raw_hl = ov.get("headline")
-        headline = _sanitize_headline(raw_hl, max_words=tcfg["text_max_words"]) if raw_hl is not None else derive_thumbnail_headline(title, hook, max_words=tcfg["text_max_words"])
+        headline = _sanitize_headline(raw_hl, max_words=tcfg["text_max_words"]) if raw_hl is not None else derive_thumbnail_headline(title, hook, max_words=tcfg["text_max_words"], thumb_options=thumb_options)
         req_pos = ov.get("text_position") or ("bottom" if source_kind == "clean" else "auto")
         avoid_z = None if ov.get("text_position") else cand.get("source_text_zone")
         if source_kind == "clean" and req_pos in SAFE_BANDS and req_pos != avoid_z:
@@ -1791,6 +1866,9 @@ def generate_clip_thumbnail(
             tcfg={**tcfg, "use_vision": use_vision},
             sheet_path=os.path.join(cand_dir, "sheet.jpg"),
             layout=layout,
+            story=story,
+            thumb_options=thumb_options,
+            llm_cfg=cfg.get("llm") if isinstance(cfg, dict) else None,
             log=log,
         )
         idx = sel["best_index"]
@@ -1873,6 +1951,9 @@ def generate_clip_thumbnail(
                     layout=layout,
                     exclude_indices={idx},
                     qa_feedback=f"{qa.get('defect')}: {qa.get('reason')}",
+                    story=story,
+                    thumb_options=thumb_options,
+                    llm_cfg=cfg.get("llm") if isinstance(cfg, dict) else None,
                     log=log,
                 )
                 idx = sel2["best_index"]
@@ -1966,6 +2047,8 @@ def _resolve_run_context_for_item(work_root, item):
             "clips_dir": clips_dir if os.path.isdir(clips_dir) else None,
             "clip_n": clip_n,
             "hook": pick.get("hook") or "",
+            "story": pick.get("story") or pick.get("why") or "",
+            "thumb_options": list(pick.get("thumb_options") or []),
             "has_flash": pick.get("flash") is not None,
         }
     except Exception:
@@ -2057,6 +2140,8 @@ def generate_for_queue_item(
         title=item.get("title_note") or item.get("title") or "",
         hook=rctx.get("hook") or "",
         desc=item.get("desc") or "",
+        story=rctx.get("story") or item.get("story") or item.get("why") or "",
+        thumb_options=rctx.get("thumb_options") or item.get("thumb_options") or [],
         cfg=cfg,
         yunet=yunet,
         fonts_dir=fonts_dir,

@@ -1192,9 +1192,17 @@ def make_chunks(ctx, lines, tcs, chapters=None):
 
 
 TITLE_EXAMPLES = [
-    "He Prayed Before Pressing Start", "His Internet Died at the Worst Time", "It Was Her AI Bot the Whole Time",
-    "He Picked the Wrong Guy", "Why You Staring At Me", "He Just Jumped In the Water", "Should've Stayed in the Swamp",
-    "This Parrot Is Unhinged", "I Was Gonna Spare Him"]
+    "He Ripped a Corvette Mirror Off Bare-Handed",
+    "Never Take a Convertible Into a Car Wash",
+    "Steam's 2-Hour Refund Rule Just Destroyed Him",
+    "The 'Jump' Button Was a Trap",
+    "Why Is There a Random Guy on His Corvette?",
+    "How Ludwig Accidentally Invented a Speedrun Skip",
+    "What Did He Expect Slamming It 30 Times?",
+    "His Internet Died at the Worst Time",
+    "It Was Her AI Bot the Whole Time",
+    "This Parrot Is Unhinged",
+]
 
 
 def sys_prompt(ctx):
@@ -1324,6 +1332,80 @@ def creator_display_name(ctx):
     return (creator_cfg(ctx).get("name") or (ctx.run.get("vod") or {}).get("channel") or "").strip()
 
 
+GAMING_VIBE_HINTS = (
+    "game", "gaming", "steam", "rage", "speedrun", "gta", "minecraft", "fortnite",
+    "valorant", "boss", "twitch", "livestream", "playthrough", "tarkov", "arc raiders",
+    "indie game", "fps", "rpg",
+)
+
+
+def video_vibe(ctx):
+    """Classify the source video's voice into 'high_energy_gaming' or 'deadpan_witty'."""
+    if ctx.run.get("fetch") and is_stream(ctx):
+        return "high_energy_gaming"
+    t = ctx.cfg.get("topic") or {}
+    v = ctx.run.get("vod") or {}
+    info = vod_info(ctx)
+    blob = " ".join([
+        str(t.get("name") or ""),
+        " ".join(str(k) for k in (t.get("keywords") or [])),
+        str(v.get("title") or ""),
+        str(info.get("title") or ""),
+        " ".join(str(tg) for tg in (info.get("tags") or [])),
+    ]).lower()
+    if _kw_hit(GAMING_VIBE_HINTS, blob):
+        return "high_energy_gaming"
+    return "deadpan_witty"
+
+
+def vibe_guidance(vibe):
+    """Return tailored copy voice guidance and examples for the inferred video vibe."""
+    if vibe == "high_energy_gaming":
+        return (
+            "PUNCHY / INTERNET-NATIVE GAMING & STREAM ENERGY (Ludwig Clips / CaseOh / Kai / Jynxzi vibe): "
+            "lean into instant karma, skill-issue irony, unexpected traps, and disbelief. Keep titles snappy and reactive — never stiff or robotic.",
+            [
+                "Steam's 2-Hour Refund Rule Just Destroyed Him",
+                "The 'Jump' Button Was a Trap",
+                "How Ludwig Accidentally Invented a Speedrun Skip",
+                "He Prayed Before Pressing Start",
+            ],
+        )
+    return (
+        "DEADPAN & WITTY COMMENTARY / IRL / AUTO VOICE (Daily Dose / WhistlinDiesel Shorts vibe): "
+        "sharp, understated, and observant. Lead with the absurdity, stakes, rule-break, or ironic contrast rather than hype filler.",
+        [
+            "Never Take a Convertible Into a Car Wash",
+            "He Ripped a Corvette Mirror Off Bare-Handed",
+            "Why Is There a Random Guy on His Corvette?",
+            "What Did He Expect Slamming It 30 Times?",
+        ],
+    )
+
+
+def clip_comments(tcs, p, pad=25.0, limit=5):
+    """Return top timestamped viewer comments near a clip as short strings."""
+    if not tcs:
+        return []
+    lo = float(p.get("start") or 0.0) - pad
+    hi = float(p.get("end") or 0.0) + pad
+    hits = [c for c in tcs if lo <= float(c.get("t") or 0.0) <= hi and str(c.get("text") or "").strip()]
+    hits.sort(key=lambda c: -int(c.get("likes") or 0))
+    return [f"({int(c.get('likes') or 0)} likes) {str(c.get('text') or '').strip()}" for c in hits[:limit]]
+
+
+def _clip_chapter(ctx, p):
+    """Return the chapter title active for clip p, or ''."""
+    chaps = (ctx.run.get("fetch") or {}).get("chapters") or []
+    s = float(p.get("start") or 0.0)
+    best = ""
+    for ch in chaps:
+        cs = float(ch.get("start") or 0.0)
+        if cs <= s + 15.0 and str(ch.get("title") or "").strip():
+            best = str(ch["title"]).strip()
+    return best
+
+
 def final_prompt(ctx, cands, lines, n, exclude_titles):
     t = ctx.cfg["topic"]; c = ctx.cfg
     rows = []
@@ -1333,31 +1415,34 @@ def final_prompt(ctx, cands, lines, n, exclude_titles):
         mtxt = " [possible light background music]" if cd.get("soft_music_risk") else ""
         rows.append(f"#{i} [{hms(cd['start'])}-{hms(cd['end'])}] score {cd['score']}{vtxt}{mtxt}: {cd['why']}\n   transcript: {ex}")
     tn = t['name']; anyt = bool(t.get("any") or t.get("pending"))
-    good = list(TITLE_EXAMPLES)
-    mention = ("" if anyt else f"\n    * Mention {tn} in about 1 of every 3 titles (end of the title reads best), never in all of them.")
+    vibe_desc, vibe_ex = vibe_guidance(video_vibe(ctx))
+    good = list(dict.fromkeys(vibe_ex + TITLE_EXAMPLES))[:8]
+    mention = ("" if anyt else f"\n    * Mention {tn} in about 1 of every 3 titles (end or middle reads best), never in all of them.")
     cname = creator_display_name(ctx) if c.get("include_creator_name", True) else ""
     if cname:
-        name_rule = (f"use the creator's name ({cname}) in most titles for recognition and search "
-                     f"(e.g. \"{cname} Lost It Over Gas Prices\"), or \"He\" when it flows better")
+        name_rule = (f"use {cname} in roughly 40-50% of titles when it adds punch or search value — vary where it sits "
+                     f"(start, middle, or end) so they don't all start with \"{cname} ...\"")
     else:
-        name_rule = 'about the creator as "He" (never his name)'
-    bad = "Character Dialogue Is Surprisingly Tense; NPC Thinks He's Racist Chaos Ensues; Funny Stream Moment"
-    hooks = "HE PRAYED BEFORE PRESSING START; $3.2M CAR CAUGHT FIRE; WAIT FOR THE MIRROR"
+        name_rule = 'refer to the creator naturally ("He", "They", or lead straight with the situation)'
+    bad = "WhistlinDiesel Said It Five Times; Character Dialogue Is Surprisingly Tense; NPC Thinks He's Racist Chaos Ensues; Funny Stream Moment"
+    hooks = "BARE HANDS?!; TOP DOWN IN A CAR WASH; THE JUMP KEY WAS A LIE; WAIT FOR THE MIRROR"
     excl = ("\nTitles already used today (do not reuse): " + "; ".join(exclude_titles)) if exclude_titles else ""
     return f"""These are candidate moments from {topic_phrase(ctx)}. Choose the {n} BEST, ranked best first.
 Rules:
 - Each clip {c['clip_min_s']}-{c['clip_max_s']} seconds (aim ~{c['clip_target_s']}s), a complete mini-story with a payoff (shorter is fine if complete). Rough start/end is enough; each clip is trimmed precisely afterwards.
 - Cold open: the first second MUST hook a scrolling viewer. Whenever the first 3 seconds are calm setup and the big scream/payoff happens later, set open_flash to the "H:MM:SS" time of that ~1 second payoff flash (inside the clip) to tease first, else null.
 - No two clips may overlap in time. Skip anything with music or in-game radio.
-- title: the posting title. Write it like a viral Shorts title, NOT a description:
-    * Title Case, 3-9 words, under 60 characters, {name_rule}, past or present tense story.
-    * Create a curiosity gap or tease the payoff without spoiling it. Specific beats generic.{mention}
+- Voice & Tone: {vibe_desc}
+- title: viral Shorts title, NOT a dry play-by-play transcript summary:
+    * Title Case, 3-9 words, under 60 characters, {name_rule}.
+    * Lead with stakes, irony, warning, or curiosity gap without spoiling the ending. Specific beats generic.{mention}
+    * Rotate sentence structures across the batch (questions, "Never...", "How...", "Why...", ironic contrast). Never write "<Name> Said..." or latch onto a throwaway joke instead of the real payoff.
     * No "NPC", "character dialogue", "moment", "chaos ensues", "hilarious", "funny", "surprisingly", "epic" or colons.
     GOOD examples (match this style): {'; '.join(good)}
     BAD examples (never write like this): {bad}
-- hook: 3-6 word ALL CAPS line shown on screen at the top for the first few seconds. It sets up stakes or curiosity; it must NOT repeat or paraphrase the title.
+- hook: 3-6 word ALL CAPS line shown on screen at the top for the first few seconds. Sets up stakes or irony; must NOT repeat or paraphrase the title.
     GOOD: {hooks}
-- desc: 1-2 short sentences that tease the clip in a casual voice. No links, no "the streamer".
+- desc: 1-2 short witty editor sentences reacting to the clip (not a robotic recap). Add a natural debate/opinion question when viewers will have a take. No links, no "the streamer", no "comment below".
 - tags: 5-8 hashtags. Always include {' '.join(t['required_hashtags'])}. Pick the rest ONLY from: {' '.join(t.get('suggested_hashtags', []))}
     plus at most one specific tag about the clip (e.g. #fail, #prank). Never tag other games or consoles.{excl}
 
@@ -1467,9 +1552,19 @@ def fit_duration(s, e, flash, cfg, vod_dur):
     return round(s, 2), round(e, 2), (round(flash, 2) if flash is not None else None)
 
 
-TITLE_SCHEMA = {"type": "object", "properties": {"title": {"type": "string"}, "hook": {"type": "string"},
-    "desc": {"type": "string"}, "tags": {"type": "array", "items": {"type": "string"}}},
-    "required": ["title", "hook", "desc", "tags"]}
+TITLE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "core_angle": {"type": "string"},
+        "draft_titles": {"type": "array", "items": {"type": "string"}},
+        "title": {"type": "string"},
+        "hook": {"type": "string"},
+        "desc": {"type": "string"},
+        "thumb_options": {"type": "array", "items": {"type": "string"}},
+        "tags": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["core_angle", "draft_titles", "title", "hook", "desc", "thumb_options", "tags"],
+}
 
 
 def clip_transcript(lines, p, pad=2.0):
@@ -1478,7 +1573,27 @@ def clip_transcript(lines, p, pad=2.0):
 
 
 _VOCAB = None
-INFORMAL = {"okay", "ok", "yeah", "yep", "nope", "nah", "wow", "bro", "dude", "gonna", "wanna", "gotta", "lol", "omg", "wtf", "yall", "hey", "huh", "ugh", "whoa", "aint", "kinda", "gotcha", "wifi", "tiktok", "youtube", "instagram", "chat", "stream", "streamer", "viral", "clip", "clips", "shorts", "meme", "prank", "fail", "epic", "nope", "ya"}  # words the 1934 system dictionary lacks
+INFORMAL = {
+    "okay", "ok", "yeah", "yep", "nope", "nah", "wow", "bro", "dude", "gonna", "wanna", "gotta", "lol", "omg", "wtf",
+    "yall", "hey", "huh", "ugh", "whoa", "aint", "kinda", "gotcha", "wifi", "tiktok", "youtube", "instagram", "chat",
+    "stream", "streamer", "viral", "clip", "clips", "shorts", "meme", "prank", "fail", "epic", "ya",
+    "callout", "callouts", "ragebait", "crashout", "unhinged", "cooked", "glaze", "glazing", "troll", "trolling",
+    "speedrun", "speedrunner", "supercar", "hypercar", "durability", "convertible", "clickbait", "backfired", "karma",
+    "uninstall", "ragequit", "clutched", "clutch", "noob", "nerfed", "buffed", "respawn", "respawned", "hitbox",
+    "aimbot", "cutscene", "playthrough", "livestream", "youtuber", "tiktoker", "comms", "squad", "teammate", "teammates",
+    "lobby", "bot", "bots", "glitch", "glitched", "scam", "scammed", "roast", "roasted", "roasting", "humbled", "humble",
+    "delulu", "cringe", "savage", "insane", "brutal", "instant", "instantly", "literally", "actually", "somehow",
+    "basically", "honestly", "apparently", "legit", "zero", "barehanded", "lego", "diy", "pov", "irl", "rng", "fps",
+    "rpg", "npc", "npcs", "hud", "dev", "devs", "mod", "mods", "sub", "subs", "vod", "vods", "dm", "dms", "afk", "iq",
+    "hp", "mph", "kph", "rpm", "carwash", "drivetrain", "windshield", "headlight", "taillight", "bumper", "fender",
+    "tailgate", "dyno", "chiropractor", "refund", "refunded", "refundable", "unrefundable", "staredown", "meltdown",
+    "payoff", "setup", "regret", "hesitation", "hesitated", "betrayed", "baited", "bait", "trapped", "unbelievable",
+    "unmatched", "overrated", "underrated", "sponsored", "sponsor", "tier", "tiers", "build", "quality", "bare",
+    "handed", "engineers", "sweating", "timed", "unlocked", "offroad", "offroading", "rollover", "winch", "axle",
+    "suspension", "crawl", "crawling", "rockcrawler", "trail", "trails", "boulder", "boulders",
+    "cant", "wont", "dont", "didnt", "doesnt", "isnt", "arent", "wasnt", "werent", "couldnt", "wouldnt", "shouldnt",
+    "havent", "hasnt", "hadnt", "mustnt", "youre", "theyre", "youve", "theyve", "weve", "youll", "theyll", "youd", "theyd",
+}  # words the 1934 system dictionary lacks
 
 
 def _vocab():
@@ -1510,24 +1625,47 @@ def _is_common(w):
             cands.add(b)
             if len(b) > 2 and b[-1] == b[-2]:
                 cands.add(b[:-1])  # stopped -> stopp -> stop
-    return bool(cands & V)
+    if cands & V:
+        return True
+    # Recover ordinary English verbs omitted from macOS's 1934 dictionary (e.g. 'hang' via 'hanging'/'hanger')
+    for b in list(cands):
+        if len(b) >= 3 and ((b + "ing") in V or (b + "er") in V):
+            return True
+    return False
 
 
 def ungrounded_terms(ctx, p, lines, texts):
-    """Terms in the generated title/hook/desc that appear neither in this clip's transcript nor in the source video's
-    title/description/channel: unknown words/acronyms (GTA, a car or person name) plus the configured topic's own words."""
+    """Terms in the generated title/hook/desc that appear neither in this clip's context nor in the source video's
+    title/description/channel/chapters: unknown proper nouns/brands plus the configured topic's own words."""
     v = ctx.run.get("vod") or {}; info = vod_info(ctx)
-    ground = " ".join([clip_transcript(lines, p), v.get("title") or "", info.get("title") or "", (info.get("description") or "")[:1500],
-                       v.get("channel") or "", info.get("channel") or "", " ".join(info.get("tags") or [])])
+    chaps = " ".join(str(ch.get("title") or "") for ch in ((ctx.run.get("fetch") or {}).get("chapters") or []))
+    ground = " ".join([
+        clip_transcript(lines, p),
+        p.get("story") or "",
+        p.get("why") or "",
+        p.get("visual_note") or "",
+        chaps,
+        v.get("title") or "",
+        info.get("title") or "",
+        (info.get("description") or "")[:1500],
+        v.get("channel") or "",
+        info.get("channel") or "",
+        " ".join(info.get("tags") or []),
+    ])
     gset = {_norm(t) for t in _toks(ground)}; glist = sorted(gset)
     bad = []
-    for t in _toks(" ".join(texts)):
-        n = _norm(t)
-        if t.isdigit() or len(n) < 3 or n in gset or n in bad or _is_common(n):
-            continue
-        if difflib.get_close_matches(n, glist, n=1, cutoff=0.8):  # spelling variants (Konigsegg / Koenigsegg)
-            continue
-        bad.append(n)
+    for txt in (texts or []):
+        txt_s = str(txt or "")
+        mixed_case = any(ch.islower() for ch in txt_s) and any(ch.isupper() for ch in txt_s)
+        for t in _toks(txt_s):
+            if mixed_case and t.islower():
+                continue
+            n = _norm(t)
+            if t.isdigit() or len(n) < 3 or n in gset or n in bad or _is_common(n):
+                continue
+            if difflib.get_close_matches(n, glist, n=1, cutoff=0.8):  # spelling variants (Konigsegg / Koenigsegg)
+                continue
+            bad.append(n)
     tp = ctx.cfg["topic"]
     if not tp.get("any"):
         mine = " ".join(texts).lower(); gl = ground.lower()
@@ -1555,68 +1693,165 @@ def hook_too_similar(hook, title):
     return jacc >= 0.6
 
 
-def title_prompt(ctx, p, lines, taken, avoid=None, hook_dup=False):
-    """One clip at a time: the model sees ONLY this clip's transcript, so its text can't drift to another clip."""
+def title_quality_issues(title, taken, cname=""):
+    """Catch literal transcript-reporting clichés and monotonous title openers across a run."""
+    t = re.sub(r"\s+", " ", str(title or "")).strip()
+    if not t:
+        return []
+    issues = []
+    if re.search(r"\b(?:said|says)\s+(?:it|that|this|get|no)\b|\bfelt like\b|\bput (?:his|her) hand up\b", t, re.I):
+        issues.append("sounds like literal transcript reporting (avoid '<Name> Said...' or 'Felt Like'); reframe around the payoff, stakes, or irony")
+    if cname and len(taken) >= 2 and t.lower().startswith(cname.lower()):
+        last2 = all(str(x).lower().startswith(cname.lower()) for x in taken[-2:])
+        ratio = sum(1 for x in taken if str(x).lower().startswith(cname.lower())) / float(len(taken))
+        if last2 or ratio > 0.6:
+            issues.append(f"too many titles start with '{cname}' — put '{cname}' later in the title or lead with the hook/conflict instead")
+    if len(taken) >= 2 and re.match(r"^(?:he|his)\b", t, re.I) and all(re.match(r"^(?:he|his)\b", str(x), re.I) for x in taken[-2:]):
+        issues.append("too many consecutive titles start with 'He/His' — use a different opening structure (question, warning, 'How...', or punchy situation)")
+    return issues
+
+
+def title_prompt(ctx, p, lines, taken, avoid=None, hook_dup=False, style_notes=None, comments=None):
+    """One clip at a time: gives the model full narrative/audience context and scaffolds brainstorm-before-pick."""
     t = ctx.cfg["topic"]; tn = t["name"]; anyt = bool(t.get("any") or t.get("pending"))
-    good = list(TITLE_EXAMPLES)
-    mention = "" if anyt else f"\n  * You may mention {tn} at the end of the title, but only if it reads naturally (about 1 in 3 clips)."
+    vibe_desc, vibe_ex = vibe_guidance(video_vibe(ctx))
+    good = list(dict.fromkeys(vibe_ex + TITLE_EXAMPLES))[:8]
+    mention = "" if anyt else f"\n  * You may mention {tn} if it adds clarity (about 1 in 3 clips), never force it."
     what = topic_phrase(ctx)
     vtitle = (ctx.run.get("vod") or {}).get("title") or ""
     cname = creator_display_name(ctx) if ctx.cfg.get("include_creator_name", True) else ""
     if cname:
-        name_rule = (f"use the creator's name ({cname}) in most titles for recognition and search "
-                     f"(e.g. \"{cname} Lost It Over Gas Prices\"), or \"He\" when it flows better")
+        used_c = sum(1 for x in taken if cname.lower() in str(x).lower())
+        last_started_c = bool(taken and str(taken[-1]).lower().startswith(cname.lower()))
+        if last_started_c or (taken and (used_c / float(len(taken))) >= 0.5):
+            name_rule = (f"SKIP {cname} on this title (or place {cname} mid-title/end, NEVER as the first word) "
+                         f"so titles stay varied across the batch (~40-50% overall)")
+        else:
+            name_rule = (f"use {cname} naturally when it adds punch or search value (~40-50% of clips), "
+                         f"and vary where it sits (start, middle, or end) instead of repeating '{cname} <Verb>...'")
     else:
-        name_rule = 'about the streamer as "He" (never his name)'
+        name_rule = 'refer to the creator naturally ("He", "They", or lead straight with the situation)'
+
+    recent_openers = [" ".join(str(x).split()[:2]) for x in taken[-4:] if str(x).strip()]
+    opener_rule = (
+        f"Recent titles opened with: {', '.join(recent_openers)}. Use a DIFFERENT opening structure/archetype on this clip."
+        if recent_openers else
+        "Lead with stakes, irony, a warning, or a punchy question — not a bland recap."
+    )
+
     notes = []
     if avoid:
-        notes.append(f"it named things not in this clip ({', '.join(avoid)}) — use only things said in the transcript or source video title")
+        notes.append(f"it named ungrounded terms ({', '.join(avoid)}) — stick to things actually in this clip/video")
     if hook_dup:
-        notes.append("your hook duplicated the title — write a distinct, punchy hook that sets up stakes or curiosity without repeating the title words")
+        notes.append("your hook duplicated the title — write a distinct, punchy hook that sets up stakes or irony without repeating title words")
+    if style_notes:
+        notes.extend(style_notes)
     redo = ("\nYOUR PREVIOUS DRAFT WAS REJECTED: " + "; ".join(notes) + ".\n") if notes else ""
-    hooks = "HE PRAYED BEFORE PRESSING START; $3.2M CAR CAUGHT FIRE; WAIT FOR THE MIRROR"
+
+    chapter = _clip_chapter(ctx, p)
+    story = str(p.get("story") or "").strip()
+    why = str(p.get("why") or "").strip()
+    vnote = str(p.get("visual_note") or "").strip()
+    com_txt = "\n".join(f"- {c}" for c in (comments or [])) or "(none)"
+
+    ctx_lines = [
+        f"SOURCE VIDEO TITLE: {vtitle or '(unknown)'}",
+        f"CREATOR/CHANNEL: {cname or (ctx.run.get('vod') or {}).get('channel') or '(unknown)'}",
+    ]
+    if chapter:
+        ctx_lines.append(f"CHAPTER: {chapter}")
+    if story:
+        ctx_lines.append(f"STORY (setup -> payoff): {story}")
+    if why:
+        ctx_lines.append(f"WHY THIS MOMENT HITS: {why}")
+    if vnote:
+        ctx_lines.append(f"VISUAL NOTE: {vnote}")
+    ctx_block = "\n".join(ctx_lines)
+
+    hooks = "BARE HANDS?!; TOP DOWN IN A CAR WASH; THE JUMP KEY WAS A LIE; WAIT FOR THE MIRROR"
     excl = ("\nTitles already used today (do not reuse or closely copy): " + "; ".join(taken)) if taken else ""
-    return f"""Write the posting text for ONE short clip from {what}.
-Everything you write must describe what actually happens in THIS clip's transcript below. Do not invent events, people, numbers or objects that are not in it.
-GROUNDING: every name, brand, car, game, place, number and object in the title, hook and desc must be said in the transcript below or appear in the source video title. Never add a game or subject that is not in them, and do not use outside knowledge.
-SOURCE VIDEO TITLE (context only): {vtitle}
+    return f"""Write viral YouTube Shorts copy for ONE clip from {what}. Think like a clever human Shorts editor — NOT a transcript summarizer.
+FACTUAL ACCURACY: stay true to what happens in this clip — never invent people, games, brands, prices, or events that aren't here, and never tag unrelated games. Do fix obvious auto-caption mishearings when the video title/context makes the real spelling clear (e.g. a brand name misheard by captions).
 {redo}
+CLIP CONTEXT:
+{ctx_block}
+
+TOP VIEWER COMMENTS NEAR THIS MOMENT:
+{com_txt}
+
 CLIP TRANSCRIPT ({hms(p['start'])}-{hms(p['end'])}, auto-captions, [ __ ] = bleeped word):
 {clip_transcript(lines, p)}
 
-Rules:
-- title: viral Shorts title, NOT a description. Title Case, 3-9 words, under 60 characters, {name_rule}.
-  * Curiosity gap or tease the payoff from THIS transcript without spoiling it. Specific beats generic.{mention}
-  * No "NPC", "character dialogue", "moment", "chaos ensues", "hilarious", "funny", "surprisingly", "epic" or colons.
-  GOOD style examples (style only, not content): {'; '.join(good)}
-- hook: 3-6 word ALL CAPS line shown on screen for the first few seconds. Sets up stakes or curiosity; must NOT repeat the title. Style: {hooks}
-- desc: 1-2 short casual sentences teasing THIS clip. No links, no "the streamer".
+VOICE & TONE: {vibe_desc}
+
+Step-by-step fields to output:
+- core_angle: 1 sharp sentence identifying what makes a stranger care (the twist, irony, instant karma, or stakes — NOT a literal plot summary).
+- draft_titles: 3 genuinely DIFFERENT viral title candidates using 3 different archetypes (e.g. stakes/disbelief, warning/rule-break, deadpan irony or question).
+- title: pick and polish the sharpest title from draft_titles.
+  * Title Case, 3-9 words, under 60 characters, {name_rule}. {opener_rule}{mention}
+  * Curiosity gap or tease the payoff without spoiling it. Focus on the main payoff, never a throwaway side line.
+  * NEVER write "<Name> Said...", "<Name> Felt Like...", "NPC", "character dialogue", "moment", "chaos ensues", "hilarious", "funny", "surprisingly", "epic", or colons.
+  * Style examples (tone/structure only, never copy content): {'; '.join(good)}
+- hook: 3-6 word ALL CAPS line shown on screen for the first 3 seconds. Sets up immediate stakes or irony; must NOT repeat or paraphrase the title. Style: {hooks}
+- desc: 1-2 short sentences (under 180 chars) in a witty human editor voice — sharp reaction or ironic observation, NOT a dry play-by-play recap. When viewers will have a take, add a short natural debate/opinion question as sentence 2 (skip if a 1-sentence punchline hits cleaner). No links, no "the streamer", no "comment below" or "let us know".
+- thumb_options: 2-3 ultra-punchy ALL-CAPS thumbnail text overlays (1-3 words each, <= 18 chars, complete phrases, no profanity). Use the "1 + 1 = 3" rule: add stakes, emotion, or ironic contrast (e.g. "BARE HANDS?!", "TOP DOWN?!", "ZERO REFUND", "TRAP BUTTON", "INSTANT REGRET", "COOKED") — NEVER repeat words from the title or literally label what's in frame.
 - tags: 5-8 hashtags. Always include {' '.join(t['required_hashtags'])}. Pick the rest ONLY from: {' '.join(t.get('suggested_hashtags', []))}
   plus at most one specific tag about the clip. Never tag other games or consoles.{excl}
 
-Reply with ONLY this JSON: {{"title":"...","hook":"...","desc":"...","tags":["#shorts","..."]}}"""
+Reply with ONLY this JSON:
+{{"core_angle":"...","draft_titles":["...","...","..."],"title":"...","hook":"...","desc":"...","thumb_options":["...","..."],"tags":["#shorts","..."]}}"""
 
 
 def validate_title(obj):
     if not isinstance(obj, dict) or not str(obj.get("title", "")).strip():
-        raise ValueError('expected {"title": ..., "hook": ..., "desc": ..., "tags": [...]}')
-    return obj
+        raise ValueError('expected {"core_angle": ..., "draft_titles": [...], "title": ..., "hook": ..., "desc": ..., "thumb_options": [...], "tags": [...]}')
+    out = dict(obj)
+    out["core_angle"] = str(out.get("core_angle") or "").strip()
+    out["draft_titles"] = [str(x).strip() for x in (out.get("draft_titles") or []) if str(x).strip()]
+    out["thumb_options"] = [str(x).strip() for x in (out.get("thumb_options") or []) if str(x).strip()]
+    return out
 
 
 def title_picks(ctx, picks, lines, only=None):
-    """Per-clip titling pass (replaces the batch titles from pick_final, which drifted between clips).
-    Each result is grounding-checked (ungrounded_terms) and hook-dedup checked; failures retry once."""
+    """Per-clip titling pass with full context, brainstorm-then-pick schema, adaptive voice, and style/grounding retries."""
     taken = [p["title"] for p in picks if only is not None and p["n"] not in only]
     j_eff = ctx.cfg["llm"].get("judgment_reasoning_effort")
+    copy_temp = ctx.cfg["llm"].get("copy_temperature", 0.78)
+    cname = creator_display_name(ctx) if ctx.cfg.get("include_creator_name", True) else ""
+    tcs = []
+    info_p = (ctx.run.get("fetch") or {}).get("info")
+    if info_p and os.path.exists(info_p):
+        try:
+            tcs = timestamp_comments(info_p, (ctx.run.get("vod") or {}).get("duration"))
+        except Exception:
+            tcs = []
     for p in picks:
         if only is not None and p.get("n") not in only:
             continue
-        g = None; avoid = None; hook_dup = False; best = None; bad = []
+        g = None; avoid = None; hook_dup = False; style_notes = None; best = None; bad = []
+        comments = clip_comments(tcs, p)
         for attempt in (1, 2):
+            def _mock_fn(p=p):
+                return {
+                    "core_angle": p.get("story") or p.get("why") or p["title"],
+                    "draft_titles": [p["title"]],
+                    "title": p["title"],
+                    "hook": p["hook"],
+                    "desc": p["desc"],
+                    "thumb_options": list(p.get("thumb_options") or ["INSTANT REGRET"]),
+                    "tags": p["tags"],
+                }
             try:
-                g = ctx.llm.chat_json("title_clip", sys_prompt(ctx), title_prompt(ctx, p, lines, taken, avoid, hook_dup), validate_title,
-                                      schema=TITLE_SCHEMA, mock_fn=lambda p=p: {"title": p["title"], "hook": p["hook"], "desc": p["desc"], "tags": p["tags"]},
-                                      reasoning_effort=j_eff)
+                g = ctx.llm.chat_json(
+                    "title_clip",
+                    sys_prompt(ctx),
+                    title_prompt(ctx, p, lines, taken, avoid, hook_dup, style_notes=style_notes, comments=comments),
+                    validate_title,
+                    schema=TITLE_SCHEMA,
+                    mock_fn=_mock_fn,
+                    reasoning_effort=j_eff,
+                    temperature=copy_temp,
+                )
             except llmmod.LLMError as e:
                 if best is None:
                     ctx.issue(f"titling {hms(p['start'])} kept batch title: {e}"); taken.append(p["title"]); g = None
@@ -1625,32 +1860,53 @@ def title_picks(ctx, picks, lines, only=None):
                 break
             bad = [] if ctx.args.mock_llm else ungrounded_terms(ctx, p, lines, [str(g.get("title", "")), str(g.get("hook", "")), str(g.get("desc", ""))])
             hook_dup = False if ctx.args.mock_llm else hook_too_similar(str(g.get("hook", "")), str(g.get("title", "")))
-            if not bad and not hook_dup:
+            style_notes = [] if ctx.args.mock_llm else title_quality_issues(str(g.get("title", "")), taken, cname=cname)
+            if not bad and not hook_dup and not style_notes:
                 break
             if bad:
                 ctx.log(f"  title {p.get('n', '?')}: '{g.get('title')}' names terms not in this clip or the video title: {bad}" + (" - retrying once" if attempt == 1 else ""))
             if hook_dup:
                 ctx.log(f"  title {p.get('n', '?')}: hook '{g.get('hook')}' repeats title" + (" - retrying once" if attempt == 1 else ""))
-            pen = len(bad) + (1 if hook_dup else 0)
+            if style_notes:
+                ctx.log(f"  title {p.get('n', '?')}: style issue ({'; '.join(style_notes)})" + (" - retrying once" if attempt == 1 else ""))
+            pen = len(bad) + (1 if hook_dup else 0) + len(style_notes)
             if best is None or pen < best[0]:
                 best = (pen, g, bad)
             avoid = bad or None
         else:
-            if best and best[0] <= len(bad) + (1 if hook_dup else 0):
+            if best and best[0] <= len(bad) + (1 if hook_dup else 0) + len(style_notes or []):
                 g, bad = best[1], best[2]
         if g is None:
             continue
         title, note = clean_title(g["title"], taken)
+        clean_thumb_opts = []
+        seen_to = set()
+        for raw_opt in (g.get("thumb_options") or []):
+            s_opt = TH._sanitize_headline(raw_opt, max_words=3)
+            if not s_opt or len(s_opt) > 20 or s_opt in TH.GENERIC_HEADLINES or TH.headline_echoes_title(s_opt, title):
+                continue
+            if s_opt.lower() not in seen_to:
+                seen_to.add(s_opt.lower())
+                clean_thumb_opts.append(s_opt)
+            if len(clean_thumb_opts) >= 3:
+                break
         invalidate_render(p)  # the hook/title are burned into the video and name the file: re-render
-        p.update({"title": title, "title_note": note, "hook": clean_hook(str(g.get("hook", "")), title),
-                  "desc": clean_desc(str(g.get("desc", ""))) or title + ".", "tags": clean_tags(g.get("tags") or [], ctx.cfg),
-                  "titled": "per_clip"})
+        p.update({
+            "title": title,
+            "title_note": note,
+            "hook": clean_hook(str(g.get("hook", "")), title),
+            "desc": clean_desc(str(g.get("desc", ""))) or title + ".",
+            "tags": clean_tags(g.get("tags") or [], ctx.cfg),
+            "thumb_options": clean_thumb_opts,
+            "copy_angle": str(g.get("core_angle") or "").strip()[:240],
+            "titled": "per_clip",
+        })
         p.pop("title_flags", None)
         if bad:
             p["title_flags"] = bad
             ctx.issue(f"clip {p.get('n', '?')} title '{title}' may name things not in the clip: {', '.join(bad)}")
         taken.append(title)
-        ctx.log(f"  title {p.get('n', '?')} {hms(p['start'])} '{title}' / {p['hook']}")
+        ctx.log(f"  title {p.get('n', '?')} {hms(p['start'])} '{title}' / {p['hook']}" + (f" [thumbs: {', '.join(clean_thumb_opts)}]" if clean_thumb_opts else ""))
         ctx.save()
 
 
@@ -2077,9 +2333,12 @@ def st_pick(ctx):
     if not allc:
         raise RuntimeError("NO_MOMENTS: the model found no usable moments in this VOD")
     j_eff = cfg["llm"].get("judgment_reasoning_effort")
+    batch_size = max(1, int(cfg.get("pick_final_batch_size", 6)))
+    final_max_tokens = int(cfg["llm"].get("pick_final_max_tokens", max(int(cfg["llm"].get("max_tokens", 6000)), 12000)))
     max_mf = 0.25 if _strict_music(ctx) else 0.35
     picks = []; used_c = set()
-    for rnd in range(2):
+    max_rounds = max(2, (ctx.n_clips + batch_size - 1) // batch_size + 1)
+    for rnd in range(max_rounds):
         need = ctx.n_clips - len(picks)
         if need <= 0:
             break
@@ -2087,12 +2346,14 @@ def st_pick(ctx):
         if not pool_idx:
             break
         pool = [allc[i] for i in pool_idx]
+        batch_n = min(need, batch_size, len(pool))
         try:
-            got = ctx.llm.chat_json("pick_final", sys_prompt(ctx), final_prompt(ctx, pool, lines, min(need, len(pool)), [p["title"] for p in picks]),
-                                    validate_final(pool), schema=FINAL_SCHEMA, mock_fn=mock_final(pool, min(need, len(pool))),
-                                    reasoning_effort=j_eff)
+            got = ctx.llm.chat_json("pick_final", sys_prompt(ctx), final_prompt(ctx, pool, lines, batch_n, [p["title"] for p in picks]),
+                                    validate_final(pool), schema=FINAL_SCHEMA, mock_fn=mock_final(pool, batch_n),
+                                    max_tokens=final_max_tokens, reasoning_effort=j_eff)
         except llmmod.LLMError as e:
             ctx.issue(f"final ranking failed: {e}"); break
+        before = len(picks)
         for g in got:
             gi = pool_idx[g["cand"]]
             if gi in used_c:
@@ -2106,10 +2367,13 @@ def st_pick(ctx):
             title, note = clean_title(g["title"], [p["title"] for p in picks])
             picks.append({"start": s, "end": e, "flash": fl, "title": title, "title_note": note,
                           "hook": clean_hook(g["hook"], title), "desc": clean_desc(g["desc"]) or title + ".",
-                          "tags": clean_tags(g["tags"], cfg), "why": allc[gi]["why"]})
+                          "tags": clean_tags(g["tags"], cfg), "why": allc[gi]["why"],
+                          "visual_note": allc[gi].get("visual_note") or ""})
             used_c.add(gi)
             if len(picks) >= ctx.n_clips:
                 break
+        if len(picks) == before:
+            break
     if not picks:
         raise RuntimeError("NO_MOMENTS: final ranking produced no valid clips")
     if len(picks) < ctx.n_clips:
@@ -2579,6 +2843,8 @@ def st_thumbnail(ctx):
                 title=p.get("title_note") or p.get("title") or "",
                 hook=p.get("hook") or "",
                 desc=p.get("desc") or "",
+                story=p.get("story") or p.get("why") or "",
+                thumb_options=p.get("thumb_options") or [],
                 cfg=eff_cfg,
                 yunet=ctx.yunet,
                 fonts_dir=fd,

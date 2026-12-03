@@ -506,6 +506,7 @@ def enqueue_run_clips(work_root, run_data, yt_cfg, only=None, force=False):
             "desc": p.get("desc") or "",
             "story": p.get("story") or "",
             "why": p.get("why") or "",
+            "thumb_options": list(p.get("thumb_options") or []),
             "tags": list(p.get("tags") or []),
             "file_path": primary_path,
             "fallback_path": fallback_path,

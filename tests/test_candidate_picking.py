@@ -306,6 +306,51 @@ class CandidatePickingTest(unittest.TestCase):
         finally:
             ctx.logf.close()
 
+    def test_st_pick_batches_pick_final_for_large_clip_count(self):
+        ctx = self._ctx(vod_dur=3600, clips=18, mock_llm=False, run_id="test-batch")
+        ctx.cfg["hotspot_mode"] = False
+        ctx.cfg["visual_prescore"] = False
+        try:
+            # Build 24 non-overlapping candidates and seed them into candidates_partial
+            raw_cands = []
+            for i in range(24):
+                s = float(30 + i * 120)
+                raw_cands.append({
+                    "start": s,
+                    "end": s + 28.0,
+                    "score": 9 - (i % 3),
+                    "why": f"moment {i}",
+                    "has_music_risk": False,
+                    "on_topic": True,
+                })
+            # _ctx writes json3 starting at t=4; make_chunks produces 1 chunk starting at 4.0
+            ctx.run["candidates_partial"] = {"4": raw_cands}
+
+            final_calls = []
+
+            def fake_chat_json(task, system, user_parts, validate, schema=None, mock_fn=None, max_tokens=None, reasoning_effort=None, temperature=None):
+                if task == "pick_chunk":
+                    return []
+                self.assertEqual(task, "pick_final")
+                final_calls.append({"prompt": user_parts, "max_tokens": max_tokens})
+                # Return the top 6 items from the remaining pool (mock_fn generates valid JSON for batch_n items)
+                return validate(mock_fn())
+
+            with mock.patch.object(ctx.llm, "chat_json", side_effect=fake_chat_json):
+                rd.st_pick(ctx)
+
+            self.assertEqual(len(final_calls), 3)
+            for fc in final_calls:
+                self.assertIn("Choose the 6 BEST", fc["prompt"])
+                self.assertEqual(fc["max_tokens"], 12000)
+            self.assertEqual(len(ctx.run["picks"]), 18)
+            # Verify all 18 picks are non-overlapping
+            ordered = sorted(ctx.run["picks"], key=lambda p: p["start"])
+            for a, b in zip(ordered, ordered[1:]):
+                self.assertLessEqual(a["end"], b["start"])
+        finally:
+            ctx.logf.close()
+
 
 if __name__ == "__main__":
     unittest.main()

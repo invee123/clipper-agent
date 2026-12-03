@@ -22,6 +22,14 @@ class LLMError(RuntimeError):
     pass
 
 
+class _TruncatedReplyError(ValueError):
+    pass
+
+
+def _step_down_reasoning(eff):
+    return {"high": "medium", "medium": "low", "low": "none"}.get(eff, "none")
+
+
 def est_tokens(text):
     """Rough token estimate (~3.6 chars/token for English transcript text)."""
     return int(len(text) / 3.6) + 1
@@ -79,12 +87,12 @@ class LLM:
         self.calls = 0
 
     # ---- raw call -------------------------------------------------------
-    def _post(self, messages, schema=None, max_tokens=None, reasoning_effort=None):
+    def _post(self, messages, schema=None, max_tokens=None, reasoning_effort=None, temperature=None):
         if requests is None:
             raise LLMError("python 'requests' not installed")
         c = self.cfg
         body = {"model": c["model"], "messages": messages,
-                "temperature": c.get("temperature", 0.4),
+                "temperature": c.get("temperature", 0.4) if temperature is None else float(temperature),
                 "max_tokens": max_tokens or c.get("max_tokens", 6000), "stream": False}
         eff = reasoning_effort if reasoning_effort is not None else c.get("reasoning_effort")
         if eff and not self._reasoning_rejected:
@@ -112,18 +120,24 @@ class LLM:
                 r = requests.post(url, json=body, headers=headers, timeout=c.get("timeout_s", 900))
         if r.status_code != 200:
             raise LLMError(f"llama-swap HTTP {r.status_code}: {r.text[:500]}")
-        msg = r.json()["choices"][0]["message"]
+        choice = r.json()["choices"][0]
+        msg = choice["message"]
+        finish_reason = choice.get("finish_reason")
         content = msg.get("content") or ""
-        if not content.strip() and msg.get("reasoning_content"):
-            content = msg["reasoning_content"]  # model put everything in its reasoning channel
+        if not content.strip():
+            if finish_reason == "length":
+                raise _TruncatedReplyError("reply truncated at max_tokens before JSON output")
+            if msg.get("reasoning_content"):
+                content = msg["reasoning_content"]  # model put everything in its reasoning channel
         return content
 
     # ---- JSON call with validation + retries ----------------------------
-    def chat_json(self, task, system, user_parts, validate, schema=None, mock_fn=None, max_tokens=None, reasoning_effort=None):
+    def chat_json(self, task, system, user_parts, validate, schema=None, mock_fn=None, max_tokens=None, reasoning_effort=None, temperature=None):
         """user_parts: str or list of OpenAI content parts. validate(obj) -> cleaned obj or raises ValueError."""
         content = user_parts if isinstance(user_parts, list) else [{"type": "text", "text": user_parts}]
         messages = [{"role": "system", "content": system}, {"role": "user", "content": content}]
         retries = self.cfg.get("retries", 3)
+        cur_eff = reasoning_effort if reasoning_effort is not None else self.cfg.get("reasoning_effort")
         last_err = None
         for attempt in range(1, retries + 1):
             self.calls += 1
@@ -132,7 +146,16 @@ class LLM:
                 if self.mock:
                     reply = self._mock_reply(task, mock_fn)
                 else:
-                    reply = self._post(messages, schema=schema, max_tokens=max_tokens, reasoning_effort=reasoning_effort)
+                    reply = self._post(messages, schema=schema, max_tokens=max_tokens, reasoning_effort=cur_eff, temperature=temperature)
+            except _TruncatedReplyError as e:
+                last_err = str(e)
+                self.log(f"  [{task}] attempt {attempt}: {last_err}")
+                messages = messages[:2]
+                next_eff = _step_down_reasoning(cur_eff)
+                if next_eff != cur_eff:
+                    self.log(f"  [{task}] stepping down reasoning_effort {cur_eff} -> {next_eff}")
+                    cur_eff = next_eff
+                continue
             except Exception as e:  # network / server errors
                 last_err = f"request failed: {e}"
                 self.log(f"  [{task}] attempt {attempt}: {last_err}")
