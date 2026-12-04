@@ -1078,6 +1078,308 @@
       border-color: var(--danger-border);
     }
 
+    .status-pill.warn {
+      color: var(--warning-text);
+      background: var(--warning-soft);
+      border-color: var(--warning-border);
+    }
+
+    /* Human-readable Phase Tracker */
+    @keyframes phasePulse {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(37, 99, 235, 0.35); }
+      50% { box-shadow: 0 0 0 4px rgba(37, 99, 235, 0); }
+    }
+
+    .phase-tracker {
+      margin-top: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .phase-hero {
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      transition: border-color 150ms ease-out;
+    }
+
+    .phase-hero.running { border-color: var(--accent-border); }
+    .phase-hero.ok { border-color: var(--success-border); }
+    .phase-hero.warn { border-color: var(--warning-border); }
+    .phase-hero.fail { border-color: var(--danger-border); }
+
+    .phase-hero-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .phase-badge-row {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+
+    .phase-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--text-muted);
+      flex-shrink: 0;
+    }
+
+    .phase-dot.running {
+      background: var(--accent);
+      animation: phasePulse 1.6s ease-in-out infinite;
+    }
+
+    .phase-dot.ok { background: var(--success); }
+    .phase-dot.warn { background: var(--warning); }
+    .phase-dot.fail { background: var(--danger); }
+
+    @media (prefers-reduced-motion: reduce) {
+      .phase-dot.running { animation: none; }
+    }
+
+    .phase-kicker {
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--text-secondary);
+    }
+
+    .phase-pct {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+      flex-shrink: 0;
+    }
+
+    .phase-headline {
+      font-size: 13.5px;
+      font-weight: 500;
+      color: var(--foreground);
+      line-height: 1.35;
+    }
+
+    .phase-detail {
+      font-size: 12px;
+      color: var(--text-secondary);
+      line-height: 1.45;
+      overflow-wrap: anywhere;
+    }
+
+    .phase-bar-track {
+      height: 6px;
+      width: 100%;
+      background: var(--surface-muted);
+      border-radius: var(--radius-pill);
+      overflow: hidden;
+      margin-top: 2px;
+    }
+
+    .phase-bar-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--accent);
+      transition: width 240ms ease-out;
+    }
+
+    .phase-bar-fill.ok { background: var(--success); }
+    .phase-bar-fill.warn { background: var(--warning); }
+    .phase-bar-fill.fail { background: var(--danger); }
+
+    .phase-steps-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 5px;
+    }
+
+    @media (max-width: 540px) {
+      .phase-steps-grid { grid-template-columns: 1fr; }
+    }
+
+    .phase-step {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 5px 8px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-subtle);
+      background: var(--surface);
+      font-size: 11.5px;
+      min-width: 0;
+    }
+
+    .phase-step.active {
+      border-color: var(--accent-border);
+      background: var(--accent-soft);
+    }
+
+    .phase-step.done {
+      border-color: var(--success-border);
+    }
+
+    .phase-step.failed {
+      border-color: var(--danger-border);
+      background: var(--danger-soft);
+    }
+
+    .phase-step.skipped {
+      opacity: 0.7;
+    }
+
+    .phase-step-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .phase-step-icon {
+      width: 16px;
+      text-align: center;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
+      flex-shrink: 0;
+    }
+
+    .phase-step.active .phase-step-icon { color: var(--accent-text); }
+    .phase-step.done .phase-step-icon { color: var(--success-text); }
+    .phase-step.failed .phase-step-icon { color: var(--danger-text); }
+
+    .phase-step-label {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      color: var(--text-secondary);
+    }
+
+    .phase-step.active .phase-step-label,
+    .phase-step.done .phase-step-label {
+      color: var(--foreground);
+      font-weight: 500;
+    }
+
+    .phase-step-meta {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-muted);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .phase-step.active .phase-step-meta { color: var(--accent-text); }
+
+    .phase-activity {
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      background: var(--surface-subtle);
+      padding: 8px 10px;
+    }
+
+    .phase-activity-head {
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      margin-bottom: 5px;
+    }
+
+    .phase-activity-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      max-height: 120px;
+      overflow-y: auto;
+    }
+
+    .phase-activity-item {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11.5px;
+      line-height: 1.35;
+      color: var(--foreground);
+    }
+
+    .phase-activity-text {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .phase-activity-item.ok .phase-activity-icon { color: var(--success-text); }
+    .phase-activity-item.warn .phase-activity-icon { color: var(--warning-text); }
+    .phase-activity-item.error .phase-activity-icon { color: var(--danger-text); }
+    .phase-activity-item.info .phase-activity-icon { color: var(--accent-text); }
+
+    .phase-activity-ts {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-muted);
+      flex-shrink: 0;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .raw-logs-drawer {
+      margin-top: 10px;
+      border-top: 1px solid var(--border-subtle);
+      padding-top: 8px;
+    }
+
+    .raw-logs-drawer summary {
+      cursor: pointer;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      user-select: none;
+    }
+
+    .raw-logs-drawer summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .raw-logs-drawer[open] > summary .chevron {
+      transform: rotate(180deg);
+    }
+
+    .raw-logs-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 10px;
+      margin-top: 6px;
+      font-size: 11.5px;
+      color: var(--text-secondary);
+    }
+
+    .raw-logs-toolbar label {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+    }
+
+    .raw-logs-toolbar input[type="checkbox"] {
+      accent-color: var(--primary-bg);
+    }
+
     .timer {
       font-family: var(--font-mono);
       font-size: 12px;
@@ -1105,12 +1407,12 @@
     }
 
     pre.log-box {
-      margin: 10px 0 0 0;
+      margin: 6px 0 0 0;
       background: var(--console-bg);
       border: 1px solid var(--border);
       border-radius: var(--radius-md);
       padding: 10px 12px;
-      height: 310px;
+      height: 240px;
       overflow-y: auto;
       font-family: var(--font-mono);
       font-size: 11.5px;
@@ -1335,6 +1637,19 @@
       padding: 8px 10px;
       background: var(--surface-subtle);
       border-bottom: 1px solid var(--border-subtle);
+      transition: background-color 120ms ease-out;
+    }
+
+    .queue-group-head:hover {
+      background: var(--surface-hover);
+    }
+
+    .queue-group.collapsed .queue-group-head {
+      border-bottom: none;
+    }
+
+    .queue-group.collapsed .queue-group-items {
+      display: none;
     }
 
     .queue-group-head-left {
@@ -1343,6 +1658,39 @@
       gap: 8px;
       min-width: 0;
       flex: 1;
+    }
+
+    .queue-group-toggle {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 0;
+      border: none;
+      background: transparent;
+      color: inherit;
+      text-align: left;
+      justify-content: flex-start;
+      cursor: pointer;
+      font-weight: 400;
+    }
+
+    .queue-group-toggle:hover:not(:disabled) {
+      background: transparent;
+      border-color: transparent;
+    }
+
+    .queue-group-toggle:active:not(:disabled) {
+      transform: none;
+    }
+
+    .queue-group-toggle .chevron {
+      transform: rotate(0deg);
+    }
+
+    .queue-group.collapsed .queue-group-toggle .chevron {
+      transform: rotate(-90deg);
     }
 
     .queue-group-cb {
@@ -1592,7 +1940,7 @@
 
     .clip-modal-body {
       display: grid;
-      grid-template-columns: minmax(220px, 340px) 1fr;
+      grid-template-columns: minmax(220px, 340px) minmax(0, 1fr);
       gap: 16px;
       padding: 16px;
       overflow-y: auto;
@@ -1696,6 +2044,11 @@
       display: flex;
       flex-direction: column;
       gap: 8px;
+      min-width: 0;
+    }
+
+    .thumb-editor > div {
+      min-width: 0;
     }
 
     .thumb-editor-head {
@@ -1723,8 +2076,22 @@
     .thumb-cand-strip {
       display: flex;
       gap: 6px;
+      min-width: 0;
+      max-width: 100%;
       overflow-x: auto;
-      padding: 4px 2px;
+      overflow-y: hidden;
+      padding: 4px 2px 6px;
+      scrollbar-width: thin;
+      scrollbar-color: var(--border-strong) transparent;
+    }
+
+    .thumb-cand-strip::-webkit-scrollbar {
+      height: 6px;
+    }
+
+    .thumb-cand-strip::-webkit-scrollbar-thumb {
+      background: var(--border-strong);
+      border-radius: 999px;
     }
 
     .thumb-cand-tile {
@@ -2012,7 +2379,10 @@
               <span class="pill accent hidden" id="ytQueueChannelPill"></span>
               <span class="pill" id="ytQueueStatePill">Loading...</span>
             </div>
-            <button type="button" class="small" id="btnQueueRefresh">Refresh</button>
+            <div style="display:flex; align-items:center; gap:6px;">
+              <button type="button" class="small hidden" id="btnQueueToggleCollapseAll">Collapse all</button>
+              <button type="button" class="small" id="btnQueueRefresh">Refresh</button>
+            </div>
           </div>
 
           <div class="quota-wrap">
@@ -2628,12 +2998,53 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
               <span class="timer" id="elapsedTimer">00:00</span>
             </div>
             <div class="console-right">
-              <label><input type="checkbox" id="f-autoscroll" checked /> Auto-scroll</label>
               <button type="button" class="small" id="btnClearLogs">Clear</button>
             </div>
           </div>
           <div id="runIdentity" class="run-identity hidden"></div>
-          <pre class="log-box" id="logBox">Ready. Paste a YouTube URL or describe what you want clipped.</pre>
+
+          <div id="phaseTracker" class="phase-tracker">
+            <div class="phase-hero" id="phaseHero">
+              <div class="phase-hero-top">
+                <div class="phase-badge-row">
+                  <span class="phase-dot" id="phaseDot" aria-hidden="true"></span>
+                  <span class="phase-kicker" id="phaseKicker">Idle</span>
+                  <span class="pill hidden" id="phaseTopicPill"></span>
+                  <span class="pill accent hidden" id="phaseSubstepPill"></span>
+                </div>
+                <span class="phase-pct hidden" id="phasePct">0%</span>
+              </div>
+              <div class="phase-headline" id="phaseHeadline">Ready to clip</div>
+              <div class="phase-detail" id="phaseDetail">Paste a YouTube URL or describe a video to start.</div>
+              <div class="phase-bar-track hidden" id="phaseBarWrap">
+                <div class="phase-bar-fill" id="phaseBarFill"></div>
+              </div>
+            </div>
+
+            <div class="phase-steps-grid hidden" id="phaseStepsGrid"></div>
+
+            <div class="banner warn hidden" id="phaseIssuesBox" style="margin: 0;"></div>
+
+            <div class="phase-activity hidden" id="phaseActivityWrap">
+              <div class="phase-activity-head">Recent milestones</div>
+              <div class="phase-activity-list" id="phaseActivityList"></div>
+            </div>
+          </div>
+
+          <details class="raw-logs-drawer" id="rawLogsDrawer">
+            <summary>
+              <span style="display:inline-flex; align-items:center; gap:6px;">
+                <span>Raw logs</span>
+                <span class="pill" id="rawLogCountPill">0 lines</span>
+              </span>
+              <span class="chevron" aria-hidden="true"></span>
+            </summary>
+            <div class="raw-logs-toolbar">
+              <label><input type="checkbox" id="f-autoscroll" checked /> Auto-scroll</label>
+            </div>
+            <pre class="log-box" id="logBox">Ready. Paste a YouTube URL or describe what you want clipped.</pre>
+          </details>
+
           <div id="resultCard" class="result-card hidden"></div>
         </section>
 
@@ -2775,7 +3186,15 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
       let ytStatusReqSeq = 0;
       let ytQueueReqSeq = 0;
       const SELECTED_QUEUE_IDS = new Set();
+      const COLLAPSED_QUEUE_GROUPS = new Set();
+      try {
+        const savedCollapsed = JSON.parse(localStorage.getItem("clipper_collapsed_queue_groups") || "[]");
+        if (Array.isArray(savedCollapsed)) {
+          savedCollapsed.forEach((k) => { if (typeof k === "string" && k) COLLAPSED_QUEUE_GROUPS.add(k); });
+        }
+      } catch {}
       let lastSelectedQueueId = null;
+      let rawLogLineCount = 0;
       let activeRoute = "url"; // "url" | "describe"
       let resolvedState = null; // { intent, effective_clips, pick_reason, llm_used, llm_note, candidates }
       let selectedIdx = 0;
@@ -3914,6 +4333,39 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
         }
       }
 
+      function saveCollapsedQueueGroups() {
+        try {
+          localStorage.setItem("clipper_collapsed_queue_groups", JSON.stringify(Array.from(COLLAPSED_QUEUE_GROUPS)));
+        } catch {}
+      }
+
+      function syncQueueCollapseUI() {
+        const listEl = $("ytQueueList");
+        const btnAll = $("btnQueueToggleCollapseAll");
+        if (!listEl) return;
+        const groupEls = Array.from(listEl.querySelectorAll(".queue-group[data-qgroup]"));
+        let allCollapsed = groupEls.length > 0;
+        groupEls.forEach((groupEl) => {
+          const key = groupEl.getAttribute("data-qgroup");
+          const isCollapsed = Boolean(key && COLLAPSED_QUEUE_GROUPS.has(key));
+          groupEl.classList.toggle("collapsed", isCollapsed);
+          if (!isCollapsed) allCollapsed = false;
+          const toggleBtn = groupEl.querySelector(".queue-group-toggle");
+          if (toggleBtn) {
+            toggleBtn.setAttribute("aria-expanded", isCollapsed ? "false" : "true");
+            toggleBtn.title = isCollapsed ? "Expand clips" : "Collapse clips";
+          }
+        });
+        if (btnAll) {
+          if (!groupEls.length) {
+            btnAll.classList.add("hidden");
+          } else {
+            btnAll.classList.remove("hidden");
+            btnAll.textContent = allCollapsed ? "Expand all" : "Collapse all";
+          }
+        }
+      }
+
       function buildQueueInstructionText(q, pendingItems) {
         const counts = (q && q.counts) || {};
         const pending = counts.pending || pendingItems.length || 0;
@@ -4085,6 +4537,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
 
         if (!pendingItems.length) {
           queueList.innerHTML = '<div class="default-note queue-flat-empty">No clips queued. Delivered runs are added automatically when auto-enqueue is on, or pick a run below.</div>';
+          syncQueueCollapseUI();
         } else {
           const groups = groupQueueItemsByVideo(pendingItems);
           queueList.innerHTML = groups.map((g) => {
@@ -4101,15 +4554,19 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
               ? `<a class="queue-group-link" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" title="Open source video on YouTube">Source ↗</a>`
               : "";
             const gTotal = g.items.length;
+            const isCollapsed = COLLAPSED_QUEUE_GROUPS.has(g.key);
             return `
-              <div class="queue-group" data-qgroup="${escapeHtml(g.key)}">
+              <div class="queue-group${isCollapsed ? " collapsed" : ""}" data-qgroup="${escapeHtml(g.key)}">
                 <div class="queue-group-head">
                   <div class="queue-group-head-left">
                     <input type="checkbox" class="queue-group-cb" data-qgroup="${escapeHtml(g.key)}" title="Select all clips from this video" aria-label="Select all clips from ${escapeHtml(gTitle)}" />
-                    <div class="queue-group-info">
-                      <div class="queue-group-title" title="${escapeHtml(gTitle)}">${escapeHtml(gTitle)}</div>
-                      ${gMeta ? `<div class="queue-group-meta" title="${escapeHtml(gMeta)}">${escapeHtml(gMeta)}</div>` : ""}
-                    </div>
+                    <button type="button" class="queue-group-toggle" data-qgroup-toggle="${escapeHtml(g.key)}" aria-expanded="${isCollapsed ? "false" : "true"}" title="${isCollapsed ? "Expand clips" : "Collapse clips"}">
+                      <span class="chevron" aria-hidden="true"></span>
+                      <div class="queue-group-info">
+                        <div class="queue-group-title" title="${escapeHtml(gTitle)}">${escapeHtml(gTitle)}</div>
+                        ${gMeta ? `<div class="queue-group-meta" title="${escapeHtml(gMeta)}">${escapeHtml(gMeta)}</div>` : ""}
+                      </div>
+                    </button>
                   </div>
                   <div class="queue-group-right">
                     ${linkHtml}
@@ -4122,6 +4579,18 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
               </div>
             `;
           }).join("");
+
+          queueList.querySelectorAll("button.queue-group-toggle[data-qgroup-toggle]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const key = btn.getAttribute("data-qgroup-toggle");
+              if (!key) return;
+              if (COLLAPSED_QUEUE_GROUPS.has(key)) COLLAPSED_QUEUE_GROUPS.delete(key);
+              else COLLAPSED_QUEUE_GROUPS.add(key);
+              saveCollapsedQueueGroups();
+              syncQueueCollapseUI();
+            });
+          });
+          syncQueueCollapseUI();
 
           queueList.querySelectorAll("input.queue-group-cb[data-qgroup]").forEach((cb) => {
             cb.addEventListener("change", () => {
@@ -4684,6 +5153,148 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
         `;
       }
 
+      function renderProgressUI(progress) {
+        const p = progress || {
+          mode: "idle",
+          status: "idle",
+          kicker: "Idle",
+          headline: "Ready to clip",
+          detail: "Paste a YouTube URL or describe a video to start.",
+          overall_percent: 0,
+          substep: null,
+          topic: "",
+          phases: [],
+          events: [],
+          issues: [],
+        };
+
+        const toneMap = {
+          idle: "",
+          running: "running",
+          done: "ok",
+          done_with_issues: "warn",
+          stopped: "warn",
+          failed: "fail",
+        };
+        const tone = toneMap[p.status] || "";
+
+        $("phaseHero").className = `phase-hero${tone ? " " + tone : ""}`;
+        $("phaseDot").className = `phase-dot${tone ? " " + tone : ""}`;
+        $("phaseKicker").textContent = p.kicker || "Idle";
+        $("phaseHeadline").textContent = p.headline || "Ready to clip";
+        $("phaseDetail").textContent = p.detail || "";
+
+        const topicPill = $("phaseTopicPill");
+        if (p.topic) {
+          topicPill.textContent = p.topic;
+          topicPill.classList.remove("hidden");
+        } else {
+          topicPill.classList.add("hidden");
+        }
+
+        const subPill = $("phaseSubstepPill");
+        if (p.substep && (p.substep.label || p.substep.text)) {
+          const subParts = [p.substep.label, p.substep.text].filter(Boolean);
+          subPill.textContent = subParts.join(" · ");
+          subPill.classList.remove("hidden");
+        } else {
+          subPill.classList.add("hidden");
+        }
+
+        const pctEl = $("phasePct");
+        const barWrap = $("phaseBarWrap");
+        const barFill = $("phaseBarFill");
+        if (p.mode && p.mode !== "idle" && p.overall_percent != null) {
+          const pct = Math.max(0, Math.min(100, Number(p.overall_percent) || 0));
+          pctEl.textContent = `${pct}%`;
+          pctEl.classList.remove("hidden");
+          barWrap.classList.remove("hidden");
+          barFill.style.width = `${pct}%`;
+          barFill.className = `phase-bar-fill${tone && tone !== "running" ? " " + tone : ""}`;
+        } else {
+          pctEl.classList.add("hidden");
+          barWrap.classList.add("hidden");
+          barFill.style.width = "0%";
+          barFill.className = "phase-bar-fill";
+        }
+
+        const stepsGrid = $("phaseStepsGrid");
+        const phases = Array.isArray(p.phases) ? p.phases : [];
+        if (phases.length > 0) {
+          stepsGrid.classList.remove("hidden");
+          stepsGrid.innerHTML = phases.map((ph) => {
+            const st = ph.status || "pending";
+            let icon = String(ph.index || "");
+            if (st === "done") icon = "✓";
+            else if (st === "active") icon = "●";
+            else if (st === "skipped") icon = "–";
+            else if (st === "failed") icon = "✕";
+
+            let meta = "";
+            if (st === "done") meta = ph.duration_text || (ph.resumed ? "cached" : "done");
+            else if (st === "active") meta = "now";
+            else if (st === "skipped") meta = "skipped";
+            else if (st === "failed") meta = "failed";
+
+            const tip = [ph.description, ph.detail].filter(Boolean).join(" — ");
+            return `
+              <div class="phase-step ${escapeHtml(st)}" title="${escapeHtml(tip)}">
+                <span class="phase-step-left">
+                  <span class="phase-step-icon" aria-hidden="true">${escapeHtml(icon)}</span>
+                  <span class="phase-step-label">${escapeHtml(ph.label || ph.key)}</span>
+                </span>
+                ${meta ? `<span class="phase-step-meta">${escapeHtml(meta)}</span>` : ""}
+              </div>
+            `;
+          }).join("");
+        } else {
+          stepsGrid.classList.add("hidden");
+          stepsGrid.innerHTML = "";
+        }
+
+        const issuesBox = $("phaseIssuesBox");
+        const issues = Array.isArray(p.issues) ? p.issues : [];
+        if (issues.length > 0) {
+          issuesBox.classList.remove("hidden");
+          issuesBox.innerHTML = `<strong>${issues.length} notice${issues.length === 1 ? "" : "s"}:</strong> ` +
+            issues.map((x) => escapeHtml(x)).join(" · ");
+        } else {
+          issuesBox.classList.add("hidden");
+          issuesBox.textContent = "";
+        }
+
+        const actWrap = $("phaseActivityWrap");
+        const actList = $("phaseActivityList");
+        const events = Array.isArray(p.events) ? p.events : [];
+        if (events.length > 0) {
+          actWrap.classList.remove("hidden");
+          const ordered = [...events].reverse();
+          actList.innerHTML = ordered.map((ev) => {
+            const evTone = ev.tone || "info";
+            let icon = "•";
+            if (evTone === "ok") icon = "✓";
+            else if (evTone === "warn") icon = "!";
+            else if (evTone === "error") icon = "✕";
+            return `
+              <div class="phase-activity-item ${escapeHtml(evTone)}">
+                <span class="phase-activity-text"><span class="phase-activity-icon">${icon}</span> ${escapeHtml(ev.text)}</span>
+                ${ev.ts ? `<span class="phase-activity-ts">${escapeHtml(ev.ts)}</span>` : ""}
+              </div>
+            `;
+          }).join("");
+        } else {
+          actWrap.classList.add("hidden");
+          actList.innerHTML = "";
+        }
+      }
+
+      function updateRawLogCountUI() {
+        const pill = $("rawLogCountPill");
+        if (pill) {
+          pill.textContent = `${rawLogLineCount} line${rawLogLineCount === 1 ? "" : "s"}`;
+        }
+      }
+
       function updateRunState(data) {
         isRunning = Boolean(data.running);
         startedAtIso = data.started_at || null;
@@ -4697,6 +5308,9 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
         } else if (data.exit_code === 0) {
           pill.classList.add("ok");
           pill.textContent = "Success (exit 0)";
+        } else if (data.exit_code === 2) {
+          pill.classList.add("warn");
+          pill.textContent = "Done with issues (exit 2)";
         } else if (data.exit_code != null) {
           pill.classList.add("fail");
           pill.textContent = `Failed (exit ${data.exit_code})`;
@@ -4712,6 +5326,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
           elapsedInterval = null;
         }
 
+        renderProgressUI(data.progress || null);
         renderResultCard(data.result_json);
         if (data.run_identity) showRunIdentity(data.run_identity);
         syncUIState();
@@ -4727,7 +5342,9 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
               box.textContent = "";
             }
             box.textContent += data.lines.join("\n") + "\n";
-            if (els.autoscroll.checked) box.scrollTop = box.scrollHeight;
+            rawLogLineCount += data.lines.length;
+            updateRawLogCountUI();
+            if (els.autoscroll.checked && $("rawLogsDrawer").open) box.scrollTop = box.scrollHeight;
           }
           logOffset = data.next_offset || logOffset;
           const wasRunning = isRunning;
@@ -4783,6 +5400,9 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
 
           $("logBox").textContent = "";
           logOffset = 0;
+          rawLogLineCount = 0;
+          updateRawLogCountUI();
+          renderProgressUI(null);
           renderResultCard(null);
 
           const runRes = await fetch("/api/run", {
@@ -4919,6 +5539,9 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
         await fetch("/api/clear", { method: "POST" });
         $("logBox").textContent = "";
         logOffset = 0;
+        rawLogLineCount = 0;
+        updateRawLogCountUI();
+        renderProgressUI(null);
         renderResultCard(null);
         await pollLogsOnce();
       });
@@ -5252,6 +5875,20 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
         loadYouTubeQueue();
       });
 
+      $("btnQueueToggleCollapseAll").addEventListener("click", () => {
+        const groupEls = Array.from($("ytQueueList").querySelectorAll(".queue-group[data-qgroup]"));
+        if (!groupEls.length) return;
+        const allCollapsed = groupEls.every((el) => COLLAPSED_QUEUE_GROUPS.has(el.getAttribute("data-qgroup")));
+        groupEls.forEach((el) => {
+          const key = el.getAttribute("data-qgroup");
+          if (!key) return;
+          if (allCollapsed) COLLAPSED_QUEUE_GROUPS.delete(key);
+          else COLLAPSED_QUEUE_GROUPS.add(key);
+        });
+        saveCollapsedQueueGroups();
+        syncQueueCollapseUI();
+      });
+
       $("btnQueueClearDone").addEventListener("click", () => {
         queueAction("clear_done");
       });
@@ -5486,6 +6123,18 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.clippipeline.upload-
 
       // Init
       syncThemeUI();
+      try {
+        if (localStorage.getItem("clipper_raw_logs_open") === "1") {
+          $("rawLogsDrawer").open = true;
+        }
+      } catch {}
+      $("rawLogsDrawer").addEventListener("toggle", () => {
+        try {
+          localStorage.setItem("clipper_raw_logs_open", $("rawLogsDrawer").open ? "1" : "0");
+        } catch {}
+      });
+      renderProgressUI(null);
+      updateRawLogCountUI();
       (async () => {
         let savedProfile = (localStorage.getItem("clipper_config_profile") || "").trim();
         if (savedProfile === "config.json") {

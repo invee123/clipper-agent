@@ -152,8 +152,8 @@
   "ytdlp": {
     "cookies_from_browser": "chrome",
     "player_clients": [
-      "default",
       "web_safari",
+      "default",
       "visionos",
       "tv",
       "ios"
@@ -164,14 +164,14 @@
   },
   "llm": {
     "base_url": "http://127.0.0.1:8080/v1",
-    "model": "swift-1.5-qwen3.8-27b",
+    "model": "qwen4-35b-a3b",
     "api_key": "not-needed",
     "temperature": 0.4,
     "copy_temperature": 0.78,
     "thumb_temperature": 0.65,
     "reasoning_effort": "none",
     "judgment_reasoning_effort": "medium",
-    "thumb_reasoning_effort": "low",
+    "thumb_reasoning_effort": "none",
     "max_tokens": 6000,
     "timeout_s": 900,
     "chunk_minutes": 50,

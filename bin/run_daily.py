@@ -2631,7 +2631,7 @@ def st_layout(ctx):
         try:
             lay = ctx.llm.chat_json("layout", "You analyse livestream video frames. Answer only with JSON.",
                                     [{"type": "text", "text": prompt}, llmmod.image_part(small)],
-                                    validate_layout(W, H, sw, faces, creator_cfg(ctx).get("facecam", "real") == "real"), schema=LAYOUT_SCHEMA, mock_fn=mock_fn, max_tokens=2500)
+                                    validate_layout(W, H, sw, faces, creator_cfg(ctx).get("facecam", "real") == "real"), schema=LAYOUT_SCHEMA, mock_fn=mock_fn, max_tokens=5000)
         except llmmod.LLMError as e:
             ctx.log(f"  {p['n']}: layout model failed ({e}); using {fallback['source']}")
             lay = fallback

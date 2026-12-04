@@ -27,6 +27,7 @@ ROOT = os.path.dirname(BIN)
 if BIN not in sys.path:
     sys.path.insert(0, BIN)
 import llm as llmmod  # noqa: E402
+import log_progress  # noqa: E402
 import run_daily as rd  # noqa: E402
 import thumbnails as TH  # noqa: E402
 import youtube_queue as YQ  # noqa: E402
@@ -727,7 +728,7 @@ def resolve_prompt(prompt, clips_default=6, config_path_raw=None, mock_llm=False
     if not llm_cfg.get("base_url"):
         llm_cfg["base_url"] = "http://127.0.0.1:8080/v1"
     if not llm_cfg.get("model"):
-        llm_cfg["model"] = "swift-1.5-qwen3.8-27b"
+        llm_cfg["model"] = "qwen4-35b-a3b"
     # Keep interactive GUI resolution snappy and bounded (allow 1 retry in mock mode).
     llm_cfg["retries"] = 2 if mock_llm else 1
     llm_cfg["timeout_s"] = min(int(llm_cfg.get("timeout_s") or 60), 60)
@@ -991,6 +992,7 @@ class Runner:
         self.run_identity = None
         self.logs = []
         self.base_offset = 0
+        self.progress_tracker = log_progress.LogProgressTracker()
 
     def _note_run_line(self, line):
         m = _RUN_BANNER_RE.search(line or "")
@@ -1008,6 +1010,7 @@ class Runner:
     def _append_line(self, line):
         with self._lock:
             self._note_run_line(line)
+            self.progress_tracker.feed(line)
             self.logs.append(line)
             if len(self.logs) > MAX_LOG_LINES:
                 drop = len(self.logs) - MAX_LOG_LINES
@@ -1076,6 +1079,8 @@ class Runner:
                 )
             self.logs = [f"[gui] Started (pid={proc.pid}):{banner} {cmd_display}"]
             self._note_run_line(self.logs[0])
+            self.progress_tracker.start(argv=argv, cmd_display=cmd_display, run_identity=self.run_identity)
+            self.progress_tracker.feed(self.logs[0])
             self.base_offset = 0
 
         t = threading.Thread(target=self._reader, args=(proc,), daemon=True)
@@ -1120,6 +1125,7 @@ class Runner:
             self.logs = []
             if not self.running:
                 self.result_json = None
+                self.progress_tracker.reset()
 
     def status(self):
         with self._lock:
@@ -1134,6 +1140,13 @@ class Runner:
                 "result_json": self.result_json,
                 "run_identity": self.run_identity,
                 "total_lines": self.base_offset + len(self.logs),
+                "progress": self.progress_tracker.snapshot(
+                    running=self.running,
+                    exit_code=self.exit_code,
+                    result_json=self.result_json,
+                    started_at=self.started_at,
+                    ended_at=self.ended_at,
+                ),
             }
 
     def get_logs(self, offset=0):
@@ -1159,6 +1172,13 @@ class Runner:
                 "exit_code": self.exit_code,
                 "result_json": self.result_json,
                 "run_identity": self.run_identity,
+                "progress": self.progress_tracker.snapshot(
+                    running=self.running,
+                    exit_code=self.exit_code,
+                    result_json=self.result_json,
+                    started_at=self.started_at,
+                    ended_at=self.ended_at,
+                ),
             }
 
 
@@ -1908,7 +1928,7 @@ class GUIHandler(BaseHTTPRequestHandler):
                     if not llm_cfg.get("base_url"):
                         llm_cfg["base_url"] = "http://127.0.0.1:8080/v1"
                     if not llm_cfg.get("model"):
-                        llm_cfg["model"] = "swift-1.5-qwen3.8-27b"
+                        llm_cfg["model"] = "qwen4-35b-a3b"
                     llm_cfg["retries"] = 1
                     llm_cfg["timeout_s"] = min(int(llm_cfg.get("timeout_s") or 60), 60)
                     ok_srv, _, _ = llmmod.check_server(llm_cfg)

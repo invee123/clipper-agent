@@ -53,12 +53,12 @@ say "Output folder"
 OUT=$(venv/bin/python -c "import json,os;print(os.path.expanduser(json.load(open('config.json'))['output_root']))")
 mkdir -p "$OUT" && echo "clips will be saved under: $OUT/<date>/"
 
-say "Environment check (ffmpeg libass, fonts, YuNet, llama-swap + swift-1.5-qwen3.8-27b)"
+say "Environment check (ffmpeg libass, fonts, YuNet, llama-swap + qwen4-35b-a3b)"
 venv/bin/python bin/run_daily.py check || {
   echo
   echo "Something above is MISSING. Common fixes:"
-  echo " - llama-swap: curl -s http://127.0.0.1:8080/v1/models should list swift-1.5-qwen3.8-27b."
-  echo " - If not, start your llama-swap server. First request may wait while Swift loads. Don't load other big models at the same time."
+  echo " - llama-swap: curl -s http://127.0.0.1:8080/v1/models should list qwen4-35b-a3b."
+  echo " - If not, start your llama-swap server. First request may wait while the model loads. Don't load other big models at the same time."
   fail=1; }
 
 [ $fail = 0 ] && say "Setup complete. Next: see README.md, step 2 (render test)." || say "Setup finished with problems (see above)."

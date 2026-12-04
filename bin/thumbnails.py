@@ -1366,7 +1366,7 @@ def select_best_candidate(
 
             thumb_kwargs = {
                 "schema": THUMB_SCHEMA,
-                "max_tokens": 1500,
+                "max_tokens": 4000,
                 "reasoning_effort": (llm_cfg or {}).get("thumb_reasoning_effort", "low") if llm_cfg is not None else "none",
             }
             if isinstance(llm_client, llmmod.LLM):
@@ -1697,7 +1697,7 @@ def _qa_rendered_thumbnail(out_path, headline="", llm_client=None, log=print):
             [{"type": "text", "text": prompt}, llmmod.image_part(small_path)],
             _validate_qa,
             schema=THUMB_QA_SCHEMA,
-            max_tokens=220,
+            max_tokens=1500,
             reasoning_effort="none",
         )
     except Exception as ex:

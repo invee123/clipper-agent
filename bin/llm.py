@@ -5,10 +5,10 @@ strips <think> blocks / code fences, parses, validates with a caller-supplied fu
 retries with the validation error fed back to the model.
 
 Talks to llama-swap at cfg["base_url"] (http://127.0.0.1:8080/v1) with model
-swift-1.5-qwen3.8-27b. llama-swap loads the model on demand; the first request
+qwen4-35b-a3b. llama-swap loads the model on demand; the first request
 may take tens of seconds. Keep prompts within 65K context (see max_prompt_tokens).
 Vision calls use OpenAI-style image_url parts, which llama.cpp accepts when the
-model has an mmproj (Swift does).
+model has an mmproj (Qwen4 35B A3B does).
 """
 import base64, json, re, time
 
@@ -102,7 +102,7 @@ class LLM:
                                        "json_schema": {"name": "reply", "strict": True, "schema": schema}}
         url = c["base_url"].rstrip("/") + "/chat/completions"
         headers = _headers(c)
-        # First request may wait while llama-swap loads Swift (tens of seconds).
+        # First request may wait while llama-swap loads the model (tens of seconds).
         r = requests.post(url, json=body, headers=headers, timeout=c.get("timeout_s", 900))
         if r.status_code == 400:
             retry = False
