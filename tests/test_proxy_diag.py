@@ -73,6 +73,23 @@ class ProxyDiagTest(unittest.TestCase):
         self.assertIn("== environment", bad_txt)
         self.assertIn("Finding: PROXY_ENV.", bad_txt)
 
+    def test_certificate_verify_failed_detected_as_proxy_env(self):
+        err = (
+            "FETCH_FAILED: yt-dlp could not fetch this video (not a missing-captions problem). "
+            "Last error: rifyError('[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: "
+            "unable to get local issuer certificate (_ssl.c:1147)')); please report this issue"
+        )
+        clean_cookies = {"code": None, "fix": None, "detail": "ok", "status": {}, "probe": {"ok": True}}
+        clean_ytdlp = {"code": None, "fix": None, "detail": "ok", "installed": "2026.11.0", "latest": "2026.11.0", "source": "github"}
+        with mock.patch.dict(os.environ, {}, clear=True), \
+             mock.patch("ytdlp_util._cookie_diag", return_value=clean_cookies), \
+             mock.patch("ytdlp_util._ytdlp_diag", return_value=clean_ytdlp):
+            report = ytu.diagnose_failure({}, error_text=err, stage="fetch")
+
+        codes = [it.get("code") for it in report["items"]]
+        self.assertIn("PROXY_ENV", codes)
+        self.assertNotIn("UNKNOWN", codes)
+
 
 if __name__ == "__main__":
     unittest.main()

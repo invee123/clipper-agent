@@ -378,6 +378,8 @@ _PROXY_ERR_RE = re.compile(
     r"ProxyError"
     r"|Unable to connect to proxy"
     r"|Could not find a suitable TLS CA certificate bundle"
+    r"|CERTIFICATE_VERIFY_FAILED"
+    r"|unable to get local issuer certificate"
     r"|HTTPS?Connection\(host=['\"](?:127\.0\.0\.1|localhost|::1)['\"],\s*port=\d+\).*Connection refused",
     re.I,
 )
@@ -718,7 +720,7 @@ def _proxy_env_diag(error_text=None, env=None):
                 problems.append(f"{key}={val} is not reachable")
 
     if not problems and proxy_env_error_text(error_text):
-        problems.append("error indicates an unreachable local proxy or missing TLS CA bundle")
+        problems.append("error indicates an unreachable local proxy or an untrusted/missing TLS CA bundle")
 
     if problems:
         return {
