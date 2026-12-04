@@ -377,7 +377,7 @@ def build_auth_url(client_info, redirect_uri, state, code_challenge):
         "response_type": "code",
         "scope": " ".join(SCOPES),
         "access_type": "offline",
-        "prompt": "consent",
+        "prompt": "select_account consent",
         "include_granted_scopes": "true",
         "state": state,
         "code_challenge": code_challenge,
@@ -608,11 +608,21 @@ def _iso_from_epoch(ts):
         return None
 
 
+def _channel_names_match(expected_name, channel):
+    """Return True if normalized expected_name matches channel title or custom_url."""
+    norm = lambda s: re.sub(r"[^a-z0-9]+", "", str(s or "").lower())
+    exp = norm(expected_name)
+    if not exp or not isinstance(channel, dict):
+        return True
+    return exp in {norm(channel.get("title")), norm(channel.get("custom_url"))}
+
+
 def get_connection_status(cfg, work_root, verify_live=True):
     """Inspect YouTube OAuth setup, token status, and (optionally) live channel connection."""
     yt_cfg = resolve_youtube_cfg(cfg, work_root)
     sec_path = yt_cfg["client_secrets_path"]
     tok_path = yt_cfg["token_path"]
+    expected_channel_name = str(cfg.get("channel_name") or "").strip() if isinstance(cfg, dict) else ""
 
     status = {
         "enabled": yt_cfg["enabled"],
@@ -625,6 +635,8 @@ def get_connection_status(cfg, work_root, verify_live=True):
         "connected": False,
         "verified_live": False,
         "channel": None,
+        "expected_channel_name": expected_channel_name,
+        "channel_mismatch": False,
         "scopes": [],
         "token_expires_at": None,
         "error": None,
@@ -688,6 +700,22 @@ def get_connection_status(cfg, work_root, verify_live=True):
             status["connected"] = has_usable
             if not has_usable and not status["error"]:
                 status["error"] = "Saved token has no refresh token and is expired; reconnect your account."
+
+    if (
+        status["connected"]
+        and isinstance(status.get("channel"), dict)
+        and expected_channel_name
+        and not _channel_names_match(expected_channel_name, status["channel"])
+    ):
+        status["channel_mismatch"] = True
+        actual_title = status["channel"].get("title") or status["channel"].get("custom_url") or "unknown channel"
+        handle = status["channel"].get("custom_url") or ""
+        handle_part = f" ({handle})" if handle else ""
+        status["warnings"].append(
+            f"Channel mismatch: this config expects '{expected_channel_name}', "
+            f"but the saved token is connected to '{actual_title}'{handle_part}. "
+            f"Click 'Reconnect account' and select the {expected_channel_name} channel."
+        )
 
     if yt_cfg["privacy_status"] == "public":
         status["warnings"].append(

@@ -1,0 +1,252 @@
+{
+  "channel_name": "HotMicGamingTV",
+  "_comment": "Trending gaming livestreams channel config (@HotMicGamingTV). Pass any stream VOD via GUI or --vod / --streamer, or add favorite VOD channels to creators later.",
+  "output_root": "~/Documents/Clips",
+  "work_root": null,
+  "_work_root_note": "null = the folder this config file is in (~/Projects/clipper-agent). Work files, state and logs live there.",
+  "ffmpeg_dir": "/opt/homebrew/opt/ffmpeg-full/bin",
+  "_ffmpeg_note": "Homebrew's plain ffmpeg has no libass (needed to burn captions); setup.sh installs keg-only ffmpeg-full and this path is put first on PATH.",
+  "fonts_dir": "auto",
+  "font_name": "Anton",
+  "topic": null,
+  "_topic_note": "No default topic. Topic and hashtags are inferred from the video unless --topic or --keywords is passed.",
+  "topic_presets": {
+    "extraction": {
+      "name": "Extraction & Co-op",
+      "keywords": [
+        "arc raiders",
+        "rob run",
+        "marathon",
+        "tarkov",
+        "rust",
+        "dayz",
+        "repo",
+        "lethal company"
+      ],
+      "exclude_keywords": [],
+      "search_queries": [
+        "ARC Raiders full stream",
+        "ROB RUN full stream",
+        "Marathon stream VOD"
+      ],
+      "required_hashtags": [
+        "#shorts",
+        "#gaming"
+      ],
+      "suggested_hashtags": [
+        "#gamingshorts",
+        "#streamclips",
+        "#funnygamingmoments",
+        "#fps",
+        "#clips",
+        "#fyp",
+        "#viral"
+      ],
+      "music_notes": "Avoid segments with loud copyrighted streamer music.",
+      "strict_music_filter": false,
+      "name_fixes": {
+        "^shaq$": "chat",
+        "^chad$": "chat"
+      },
+      "banned_hashtags": [
+        "cars",
+        "trucks",
+        "automotive"
+      ]
+    },
+    "gta6": {
+      "name": "GTA 6",
+      "keywords": [
+        "gta 6",
+        "gta6",
+        "gta vi",
+        "gtavi",
+        "grand theft auto 6",
+        "grand theft auto vi"
+      ],
+      "exclude_keywords": [
+        "gta 5",
+        "gta5",
+        "gta v",
+        "gta iv",
+        "gta 4",
+        "san andreas",
+        "every gta",
+        "gta trilogy",
+        "gta rp"
+      ],
+      "search_queries": [
+        "GTA 6 stream",
+        "GTA 6 live stream full VOD"
+      ],
+      "required_hashtags": [
+        "#shorts",
+        "#gta6"
+      ],
+      "suggested_hashtags": [
+        "#GTAVI",
+        "#GrandTheftAuto6",
+        "#ViceCity",
+        "#gaming",
+        "#fyp",
+        "#funny",
+        "#streamer",
+        "#viral"
+      ],
+      "music_notes": "GTA 6 in-game radio stations play licensed songs (a big Content ID risk). Reject any moment where radio, streamer music, intros, outros or DJ segments are audible.",
+      "strict_music_filter": true,
+      "name_fixes": {
+        "^luci[ae]?$": "Lucia",
+        "^lucy$": "Lucia",
+        "^gta$": "GTA",
+        "^shaq$": "chat",
+        "^chad$": "chat"
+      },
+      "banned_hashtags": [
+        "gtav",
+        "gta5",
+        "gtav5",
+        "gtaonline",
+        "nintendo",
+        "xbox",
+        "playstation",
+        "ps5",
+        "ps4",
+        "pc",
+        "minecraft",
+        "fortnite",
+        "roblox",
+        "gtarp",
+        "gta",
+        "gtasanandreas",
+        "gtaiv"
+      ]
+    }
+  },
+  "creators": [],
+  "layout": "auto",
+  "fallback_streamers": [],
+  "clips_per_day": 6,
+  "clip_count_mode": "per_hour",
+  "clips_per_hour": 1,
+  "min_clips": 3,
+  "max_clips": 8,
+  "min_candidate_score": 7,
+  "clip_min_s": 15,
+  "clip_max_s": 120,
+  "clip_target_s": 55,
+  "min_vod_s": 3600,
+  "max_vod_age_days": null,
+  "vod_list_depth": 15,
+  "section_pad_s": 60,
+  "max_comments": 400,
+  "hotspot_mode": true,
+  "hotspot_window_s": 240,
+  "hotspot_max_windows": 24,
+  "strict_music_filter": false,
+  "use_live_chat": true,
+  "use_audio_energy": true,
+  "visual_prescore": true,
+  "include_creator_name": true,
+  "auto_flash": true,
+  "ytdlp": {
+    "cookies_from_browser": "chrome",
+    "player_clients": [
+      "default",
+      "web_safari",
+      "visionos",
+      "tv",
+      "ios"
+    ],
+    "format": "bv*[height<=1080][vcodec^=avc1]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/b",
+    "extra_args": [],
+    "cookies_file": "state/youtube-cookies.txt"
+  },
+  "llm": {
+    "base_url": "http://127.0.0.1:8080/v1",
+    "model": "swift-1.5-qwen3.8-27b",
+    "api_key": "not-needed",
+    "temperature": 0.4,
+    "copy_temperature": 0.78,
+    "thumb_temperature": 0.65,
+    "reasoning_effort": "none",
+    "judgment_reasoning_effort": "medium",
+    "thumb_reasoning_effort": "low",
+    "max_tokens": 6000,
+    "timeout_s": 900,
+    "chunk_minutes": 50,
+    "short_chunk_minutes": 12,
+    "max_prompt_tokens": 20000,
+    "context_length": 65536,
+    "structured_output": true,
+    "retries": 3,
+    "unload_others": false,
+    "ensure_server": true
+  },
+  "whisper": {
+    "backend": "auto",
+    "mlx_model": "mlx-community/whisper-medium.en-mlx",
+    "faster_model": "medium.en"
+  },
+  "render": {
+    "encoder": "libx264",
+    "crf": 20,
+    "sharpen_small_cam": true,
+    "audio_polish": true,
+    "jump_cut_silence": true,
+    "silence_min_s": 0.65,
+    "silence_db": -32,
+    "punch_in": true,
+    "auto_nonstream_layout": "smart",
+    "blur_sigma": 12,
+    "blur_dim": -0.12,
+    "hook_bar_h": 0,
+    "hook_seconds": 3.0
+  },
+  "qa": {
+    "use_vision": true,
+    "rerender_on_fail": true
+  },
+  "thumbnail": {
+    "enabled": true,
+    "mode": "edited",
+    "upload_to_youtube": true,
+    "num_candidates": 8,
+    "use_vision": true,
+    "text_overlay": true,
+    "text_max_words": 4,
+    "color_pop": true,
+    "vignette": true,
+    "processing_wait_s": 120,
+    "processing_poll_s": 6,
+    "jpeg_quality": 92
+  },
+  "notify": true,
+  "max_chunks": 20,
+  "deliver_batch_size": 0,
+  "per_clip_trim": true,
+  "per_clip_titles": true,
+  "youtube": {
+    "enabled": false,
+    "client_secrets_path": "state/youtube_client_secret.json",
+    "token_path": "state/youtube_token_gaming.json",
+    "queue_path": "state/upload_queue_gaming.json",
+    "privacy_status": "private",
+    "category_id": "20",
+    "made_for_kids": false,
+    "append_shorts_hashtag": true,
+    "include_source_credit": false,
+    "schedule_spacing_hours": 0,
+    "schedule_delay_minutes": 30,
+    "notify_subscribers": true,
+    "default_language": "en",
+    "max_uploads_per_run": 6,
+    "auto_enqueue": true,
+    "auto_drain_on_all": false,
+    "daily_upload_limit": 100,
+    "queue_order": "round_robin",
+    "managed_storage": true,
+    "auto_cleanup_after_upload": true,
+    "delete_files_on_remove": true
+  }
+}

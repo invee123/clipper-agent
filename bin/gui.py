@@ -33,7 +33,6 @@ import youtube_queue as YQ  # noqa: E402
 import youtube_upload as YT  # noqa: E402
 import ytdlp_util as ytu  # noqa: E402
 
-DEFAULT_CONFIG = os.path.join(ROOT, "config.json")
 HTML_PATH = os.path.join(BIN, "gui.html")
 
 STAGES = ["find_vod", "fetch", "pick", "download", "layout", "render", "qa", "thumbnail", "deliver", "upload"]
@@ -52,6 +51,57 @@ OAUTH_PENDING = {}
 OAUTH_TTL_S = 600
 
 
+_CHANNEL_CONFIG_RE = re.compile(r"^config\.[A-Za-z0-9_-]+\.json$")
+
+
+def _list_config_profiles():
+    """Return available channel config.<name>.json profiles in ROOT."""
+    try:
+        names = [
+            fn for fn in os.listdir(ROOT)
+            if _CHANNEL_CONFIG_RE.match(fn) and os.path.isfile(os.path.join(ROOT, fn))
+        ]
+    except OSError:
+        names = []
+    if not names and os.path.isfile(os.path.join(ROOT, "config.json")):
+        names = ["config.json"]
+    ordered = sorted(names, key=lambda fn: fn.lower())
+    profiles = []
+    for fn in ordered:
+        abs_path = os.path.abspath(os.path.join(ROOT, fn))
+        channel_name = ""
+        category_id = ""
+        try:
+            with open(abs_path, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            if isinstance(raw, dict):
+                channel_name = str(raw.get("channel_name") or "").strip()
+                yt_raw = raw.get("youtube") if isinstance(raw.get("youtube"), dict) else {}
+                category_id = str(yt_raw.get("category_id") or "").strip()
+        except Exception:
+            pass
+        label = f"{channel_name} ({fn})" if channel_name else fn
+        profiles.append({
+            "file": fn,
+            "path": abs_path,
+            "channel_name": channel_name,
+            "category_id": category_id,
+            "label": label,
+        })
+    return profiles
+
+
+def _default_config_path():
+    """Return the default channel config path (first discovered profile)."""
+    profiles = _list_config_profiles()
+    if profiles:
+        return profiles[0]["path"]
+    return os.path.join(ROOT, "config.json")
+
+
+DEFAULT_CONFIG = _default_config_path()
+
+
 def _resolve_path(raw_path, default_path=None):
     """Resolve user-provided path against ROOT if relative; expand ~."""
     s = (raw_path or "").strip()
@@ -65,7 +115,7 @@ def _resolve_path(raw_path, default_path=None):
 
 def _load_cfg_and_roots(config_path_raw=None):
     """Load config JSON and resolve work_root and output_root."""
-    config_path = _resolve_path(config_path_raw, DEFAULT_CONFIG)
+    config_path = _resolve_path(config_path_raw, _default_config_path())
     cfg = {}
     config_error = None
     if not os.path.exists(config_path):
@@ -89,7 +139,8 @@ def _load_cfg_and_roots(config_path_raw=None):
 
 
 def load_meta(config_path_raw=None):
-    """Load config.json defaults, creators, presets, recent runs, and examples."""
+    """Load channel config defaults, creators, presets, recent runs, and examples."""
+    default_cfg = _default_config_path()
     config_path, cfg, work_root, output_root_raw, output_root, config_error = _load_cfg_and_roots(config_path_raw)
 
     creators = []
@@ -125,8 +176,9 @@ def load_meta(config_path_raw=None):
     llm_cfg = cfg.get("llm") if isinstance(cfg.get("llm"), dict) else {}
 
     defaults = {
-        "config_path": DEFAULT_CONFIG,
+        "config_path": default_cfg,
         "loaded_config_path": config_path,
+        "channel_name": str(cfg.get("channel_name") or "").strip(),
         "output_root_raw": output_root_raw,
         "output_root": output_root,
         "work_root": work_root,
@@ -217,6 +269,7 @@ def load_meta(config_path_raw=None):
         "runs": runs,
         "examples": examples,
         "cookies": cookies,
+        "config_profiles": _list_config_profiles(),
     }
 
 
@@ -270,9 +323,7 @@ def build_command(payload):
 
     config_val = str(payload.get("config") or "").strip()
     if config_val:
-        resolved_cfg = _resolve_path(config_val, DEFAULT_CONFIG)
-        if resolved_cfg != os.path.abspath(DEFAULT_CONFIG):
-            args.extend(["--config", config_val])
+        args.extend(["--config", config_val])
 
     run_val = str(payload.get("run") or "").strip()
     if run_val:
@@ -402,6 +453,24 @@ def build_command(payload):
     if max_uploads_raw is not None and str(max_uploads_raw).strip() != "":
         mu = _parse_positive_int(max_uploads_raw, "--max-uploads")
         args.extend(["--max-uploads", str(mu)])
+
+    raw_item_ids = payload.get("item_ids")
+    if raw_item_ids is not None:
+        if isinstance(raw_item_ids, str):
+            raw_list = raw_item_ids.split(",")
+        elif isinstance(raw_item_ids, list):
+            raw_list = raw_item_ids
+        else:
+            raise ValueError("item_ids must be a list or comma-separated string")
+        clean_ids = []
+        seen_ids = set()
+        for x in raw_list:
+            s = str(x or "").strip()
+            if s and s not in seen_ids:
+                seen_ids.add(s)
+                clean_ids.append(s)
+        if clean_ids:
+            args.extend(["--item-ids", ",".join(clean_ids)])
 
     q_order = str(payload.get("queue_order") or "").strip().lower()
     if q_order:
@@ -637,7 +706,7 @@ def resolve_prompt(prompt, clips_default=6, config_path_raw=None, mock_llm=False
     except (TypeError, ValueError):
         clips_def = 6
 
-    config_path = _resolve_path(config_path_raw, DEFAULT_CONFIG)
+    config_path = _resolve_path(config_path_raw, _default_config_path())
     cfg = {}
     if os.path.exists(config_path):
         with open(config_path, "r", encoding="utf-8") as f:
@@ -1195,6 +1264,7 @@ class GUIHandler(BaseHTTPRequestHandler):
             "ok": True,
             "config_path": config_path,
             "config_error": config_error,
+            "channel_name": str(cfg.get("channel_name") or "").strip(),
             "queue_path": yt_cfg["queue_path"],
             "connected": st["connected"],
             "launchd_installed": os.path.exists(plist_path),

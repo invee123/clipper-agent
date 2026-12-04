@@ -257,6 +257,10 @@ def _compact_plan_item(item):
         "run_id": item.get("run_id"),
         "clip_n": item.get("clip_n"),
         "creator": item.get("creator") or "",
+        "vod_id": item.get("vod_id") or "",
+        "vod_url": item.get("vod_url") or "",
+        "vod_title": item.get("vod_title") or "",
+        "vod_channel": item.get("vod_channel") or "",
         "title": item.get("title_note") or item.get("title") or item.get("id"),
         "file_exists": mp4 is not None,
         "file_size": file_size,
@@ -387,6 +391,7 @@ def plan_upload_batches(queue_data, yt_cfg, now_utc=None, connected=None):
         "order_mode": order_mode,
         "counts": counts,
         "plan": plan,
+        "pending_items": [_compact_plan_item(x) for x in ordered],
         "instruction": instruction,
         "recent_batches": recent_batches,
     }
@@ -897,7 +902,7 @@ def mutate_queue(
         if not removed_items:
             raise ValueError("No matching queue items found to delete")
         q["items"] = [it for it in q["items"] if it.get("id") not in id_set]
-    elif act == "skip_batch":
+    elif act in ("skip_batch", "skip_items"):
         if not id_set:
             raise ValueError("item_ids is required")
         matched = 0
@@ -1158,6 +1163,7 @@ def drain_queue(
     work_root,
     run_id_filter=None,
     only_filter=None,
+    item_ids=None,
     max_count=None,
     privacy_override=None,
     category_override=None,
@@ -1199,6 +1205,10 @@ def drain_queue(
     if only_filter:
         only_norm = {str(x).strip().zfill(2) for x in only_filter}
         ordered = [it for it in ordered if str(it.get("clip_n") or "").zfill(2) in only_norm]
+    wanted_ids = [str(x).strip() for x in (item_ids or []) if str(x).strip()]
+    if wanted_ids:
+        wanted_set = set(wanted_ids)
+        ordered = [it for it in ordered if str(it.get("id") or "") in wanted_set]
 
     if not ordered:
         plan = plan_upload_batches(q, yt_cfg)
@@ -1229,6 +1239,8 @@ def drain_queue(
         preview_cap = remaining if remaining > 0 else quota["daily_limit"]
         if max_count is not None:
             preview_cap = min(preview_cap, max(1, int(max_count)))
+        elif wanted_ids:
+            preview_cap = min(preview_cap, len(ordered))
         else:
             preview_cap = min(preview_cap, max(1, int(yt_cfg.get("max_uploads_per_run") or preview_cap)))
         batch_items = ordered[:preview_cap]
@@ -1315,6 +1327,8 @@ def drain_queue(
 
     if max_count is not None:
         cap = min(remaining, max(1, int(max_count)))
+    elif wanted_ids:
+        cap = min(remaining, len(ordered))
     else:
         cap = min(remaining, max(1, int(yt_cfg.get("max_uploads_per_run") or remaining)))
     batch_items = ordered[:cap]

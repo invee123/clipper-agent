@@ -403,12 +403,12 @@ class AutoUploadAndCategoryTest(unittest.TestCase):
         self.assertEqual(yt_cfg["privacy_status"], "private")
         self.assertEqual(yt_cfg["category_id"], "auto")
 
-        cfg_path = os.path.join(REPO_ROOT, "config.json")
-        with open(cfg_path, "r", encoding="utf-8") as f:
-            repo_cfg = json.load(f)
-        self.assertTrue(repo_cfg["youtube"]["enabled"])
-        self.assertEqual(repo_cfg["youtube"]["privacy_status"], "private")
-        self.assertEqual(repo_cfg["youtube"]["category_id"], "auto")
+        for fn in ("config.cars.json", "config.gaming.json"):
+            cfg_path = os.path.join(REPO_ROOT, fn)
+            self.assertTrue(os.path.exists(cfg_path), f"missing {cfg_path}")
+            with open(cfg_path, "r", encoding="utf-8") as f:
+                repo_cfg = json.load(f)
+            self.assertEqual(repo_cfg["youtube"]["privacy_status"], "private")
 
     def test_heuristic_video_category_domains_and_default(self):
         car = YT.heuristic_video_category({

@@ -73,6 +73,26 @@ def X(p):
     return os.path.abspath(os.path.expanduser(p))
 
 
+_CHANNEL_CONFIG_RE = re.compile(r"^config\.[A-Za-z0-9_-]+\.json$")
+
+
+def default_config_path(root=ROOT):
+    """Return the first channel config.<name>.json in root, falling back to config.json."""
+    try:
+        names = sorted(
+            (
+                fn for fn in os.listdir(root)
+                if _CHANNEL_CONFIG_RE.match(fn) and os.path.isfile(os.path.join(root, fn))
+            ),
+            key=lambda fn: fn.lower(),
+        )
+    except OSError:
+        names = []
+    if names:
+        return os.path.abspath(os.path.join(root, names[0]))
+    return os.path.join(root, "config.json")
+
+
 def load_cfg(path):
     with open(path) as f:
         cfg = json.load(f)
@@ -3248,7 +3268,7 @@ def build_parser():
         "yt_auth", "yt_status", "upload_queue", "queue_status", "enqueue", "thumbnail_queue",
     ] + STAGES)
     ap.add_argument("file", nargs="?")
-    ap.add_argument("--config", default=os.path.join(ROOT, "config.json"))
+    ap.add_argument("--config", default=default_config_path())
     ap.add_argument("--run", help="resume this run id exactly. A different --vod is ignored; omit --run to clip another video")
     ap.add_argument("--new", action="store_true", help="allocate a fresh same-day run id; do not resume an unfinished run")
     ap.add_argument("--mock-llm", action="store_true"); ap.add_argument("--clips", type=int, help="fixed clip count for this run (overrides per-hour)")
@@ -3275,8 +3295,9 @@ def build_parser():
     ap.add_argument("--privacy", choices=list(YT.PRIVACY_MODES), default=None, help="override YouTube upload privacy status (private|unlisted|public)")
     ap.add_argument("--category", default=None, help="override YouTube category ('auto' for AI per video or numeric YouTube category ID)")
     ap.add_argument("--schedule-hours", type=float, default=None, help="override YouTube publishAt spacing in hours (0 = immediate)")
-    ap.add_argument("--max-uploads", type=int, default=None, help="cap uploads in this batch (defaults to remaining daily quota / max_uploads_per_run)")
-    ap.add_argument("--queue-order", choices=list(YT.QUEUE_ORDERS), default=None, help="queue batch ordering: round_robin or fifo")
+    ap.add_argument("--max-uploads", type=int, default=None, help="cap uploads in this run (defaults to remaining daily quota / max_uploads_per_run)")
+    ap.add_argument("--item-ids", default=None, help="comma-separated queue item IDs (e.g. run1:01,run2:03) to upload from upload_queue")
+    ap.add_argument("--queue-order", choices=list(YT.QUEUE_ORDERS), default=None, help="queue ordering: round_robin or fifo")
     ap.add_argument("--upload-dry-run", action="store_true", help="preview YouTube upload metadata without uploading")
     ap.add_argument("--output-root", help="override config output_root (testing)")
     return ap
@@ -3412,11 +3433,13 @@ def main():
             result["ok"] = True; result["enqueued"] = eq; result["queue"] = summary; code = 0
         elif a.cmd == "upload_queue":
             only = set(x.strip().zfill(2) for x in a.only.split(",")) if a.only else None
+            item_ids = [x.strip() for x in a.item_ids.split(",") if x.strip()] if a.item_ids else None
             res = YQ.drain_queue(
                 cfg,
                 ctx.root,
                 run_id_filter=a.run,
                 only_filter=only,
+                item_ids=item_ids,
                 max_count=a.max_uploads,
                 privacy_override=a.privacy,
                 category_override=a.category,
